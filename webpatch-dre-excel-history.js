@@ -174,10 +174,61 @@
     if(!Number.isInteger(year)||year<2000||year>2100)return alert('Informe um ano válido.');
     exportExcel('year',year).catch(e=>alert(e?.message||'Não foi possível gerar o Excel da DRE.'));
   };
+  // Exporta as mesmas linhas exibidas na DRE, sem alterar a competência.
+  window.brExportDreExcelMonth=async function(){
+    try{
+      const prefix=String(document.getElementById('dre_month')?.value||'').trim();
+      if(!/^\d{4}-\d{2}$/.test(prefix))throw new Error('Selecione uma competência válida na DRE.');
+      const demo=document.querySelector('#view-dre .grid.two-cols > .card');
+      if(!demo)throw new Error('Não foi possível localizar o demonstrativo.');
+      const clean=v=>String(v||'').replace(/\s+/g,' ').trim();
+      const number=v=>{
+        const str=clean(v).replace(/[R$\s%]/g,'').replace(/\./g,'').replace(',','.').replace(/\u2212/g,'-');
+        if(!str||str==='-'||str==='—')return null;
+        const n=Number(str);
+        return Number.isFinite(n)?n:null;
+      };
+      const rows=[];
+      const groups=[];
+      [...demo.children].forEach(el=>{
+        const group=el.classList.contains('dre-group-row');
+        if(!group&&!el.classList.contains('dre-compare-row'))return;
+        const parts=[...el.children];
+        const label=clean(parts[0]?.textContent);
+        if(!label)return;
+        const previous=number(group?parts[1]?.textContent:el.querySelector('.dre-compare-prev')?.textContent);
+        const current=number(group?parts[2]?.textContent:el.querySelector('.dre-compare-current')?.textContent);
+        const percentage=number(group?(el.querySelector('.dre-percent-group')?.textContent||parts[3]?.textContent):el.querySelector('.dre-percent-current')?.textContent);
+        rows.push([label,previous,current,percentage===null?null:percentage/100]);
+        groups.push(group||el.classList.contains('total')||el.classList.contains('result'));
+      });
+      if(!rows.length)throw new Error('A DRE ainda não contém linhas para exportação.');
+      const meta=await emissionMeta();
+      const XLSX=await loadXlsx();
+      const data=[['DRE Gerencial — '+monthLabel(prefix)],['Status',closureStatus(prefix)],['Emitido em',meta.date],['Hora',meta.time],['Emitido por',meta.name],['Conta',monthLabel(addMonths(prefix,-1)),monthLabel(prefix),'% Receita'],...rows];
+      const ws=XLSX.utils.aoa_to_sheet(data);
+      ws['!cols']=[{wch:52},{wch:19},{wch:19},{wch:16}];
+      ws['!freeze']={xSplit:1,ySplit:6};
+      for(let r=5;r<data.length;r++){
+        for(let c=0;c<4;c++){
+          const cell=ws[XLSX.utils.encode_cell({r,c})];
+          if(!cell)continue;
+          if(r>5&&typeof cell.v==='number')cell.z=c===3?'0.00%':'R$ #,##0.00';
+          if(r===5||groups[r-6])cell.s={font:{bold:true},fill:{fgColor:{rgb:r===5?'D9EBDD':'F1F5F2'}}};
+        }
+      }
+      const wb=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb,ws,'DRE Mensal');
+      XLSX.writeFile(wb,'DRE_BRCONDOS_Mensal_'+prefix+'.xlsx');
+      if(typeof closeModal==='function')closeModal();
+    }catch(e){alert(e?.message||'Não foi possível gerar o Excel mensal da DRE.');}
+  };
+
   window.openDreExcelReport=function(){
-    const year=Number(currentPrefix().slice(0,4))||new Date().getFullYear();
+    const year=Number((document.getElementById('dre_month')?.value||currentPrefix()).slice(0,4))||new Date().getFullYear();
     openModal('Relatório Excel da DRE',`
       <div class="notice"><b>Escolha o período do relatório.</b> O Excel trará a DRE consolidada, os percentuais sobre a Receita Operacional e um resumo mensal.</div>
+      <div class="card" style="margin-top:14px"><div class="panel-title">Competência selecionada</div><div class="subtle" style="margin-bottom:10px">Exporta a DRE exibida, incluindo o mês anterior e % Receita.</div><button class="btn green" onclick="brExportDreExcelMonth()">Gerar DRE mensal</button></div>
       <div class="grid two-cols" style="margin-top:14px">
         <div class="card"><div class="panel-title">Últimos 12 meses</div><div class="subtle" style="margin-bottom:14px">Do mês atual voltando 12 competências.</div><button class="btn green" onclick="brExportDreExcelLast12()">Gerar últimos 12 meses</button></div>
         <div class="card"><div class="panel-title">Ano completo</div><div class="field"><label>Qual ano?</label><input id="br_dre_excel_year" type="number" min="2000" max="2100" value="${year}"></div><button class="btn green" onclick="brExportDreExcelYear()">Gerar ano completo</button></div>
@@ -187,9 +238,32 @@
   function addButton(){
     const actions=document.querySelector('#view-dre .dre-closing-actions');
     if(!actions||actions.querySelector('.dre-excel-history-btn'))return;
-    const btn=document.createElement('button');btn.type='button';btn.className='dre-pdf-btn dre-excel-history-btn';btn.textContent='Excel';btn.title='Gerar relatório histórico da DRE em Excel';btn.onclick=()=>openDreExcelReport();
-    const pdf=actions.querySelector('.dre-pdf-btn');if(pdf)pdf.insertAdjacentElement('afterend',btn);else actions.prepend(btn);
+    if(!document.getElementById('dre-excel-history-style')){
+      const style=document.createElement('style');
+      style.id='dre-excel-history-style';
+      style.textContent='#view-dre .dre-excel-history-btn{height:30px;padding:0 10px;border-radius:8px;border:1px solid #d7dee3;background:#fff;color:#19743a;font-size:12px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}#view-dre .dre-excel-history-btn:hover{background:#edf9f1;border-color:#8bd2a0}';
+      document.head.appendChild(style);
+    }
+    const btn=document.createElement('button');
+    btn.type='button';btn.className='dre-excel-history-btn';btn.textContent='Excel';
+    btn.title='Gerar DRE em Excel';btn.onclick=()=>window.openDreExcelReport();
+    const pdf=actions.querySelector('.dre-pdf-btn');
+    const closing=actions.querySelector('.dre-closing-btn');
+    if(pdf)pdf.insertAdjacentElement('afterend',btn);
+    else if(closing)actions.insertBefore(btn,closing);
+    else actions.appendChild(btn);
   }
-  const old=window.renderDRE;if(typeof old==='function')window.renderDRE=function(){const out=old.apply(this,arguments);setTimeout(addButton,60);return out;};
+  // O cabeçalho é recriado ao renderizar ou concluir/reabrir a DRE.
+  // Observar as mudanças garante a reinserção sem duplicar nem disputar a classe do PDF.
+  const old=window.renderDRE;
+  if(typeof old==='function')window.renderDRE=function(){const out=old.apply(this,arguments);setTimeout(addButton,60);return out;};
+  let buttonScheduled=false;
+  const observer=new MutationObserver(()=>{
+    if(buttonScheduled)return;
+    if(!document.querySelector('#view-dre .dre-closing-actions')||document.querySelector('#view-dre .dre-closing-actions .dre-excel-history-btn'))return;
+    buttonScheduled=true;
+    setTimeout(()=>{buttonScheduled=false;addButton();},0);
+  });
+  observer.observe(document.documentElement,{childList:true,subtree:true});
   setTimeout(addButton,200);
 })();
