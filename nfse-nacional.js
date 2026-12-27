@@ -132,35 +132,49 @@ function http(method,path,body,options={}){
 export async function testNationalConnection(){
  const status=nationalHealth();
  if(!status.certificadoEncontrado)fail('Certificado A1 não disponível.',400);
+ const prodV1='https://sefin.nfse.gov.br/SefinNacional';
+ const prodV2='https://sefin.nfse.gov.br/v2';
+ const restricted='https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional';
  const adnBase=status.environment==='producao'?'https://adn.nfse.gov.br/parametrizacao':'https://adn.producaorestrita.nfse.gov.br/parametrizacao';
- const altSefin=status.environment==='producao'?'https://sefin.nfse.gov.br/SefinNacional':'https://sefin.producaorestrita.nfse.gov.br/SefinNacional';
- // GET de páginas/parametros exclusivamente: jamais cria DPS ou NFS-e
- const probes=await Promise.allSettled([
-  http('GET','/docs/index',null,{timeoutMs:16000}),
-  http('GET','/docs/index',null,{timeoutMs:16000,anonymous:true}),
-  http('GET','/docs/index',null,{timeoutMs:16000,anonymous:true,family:6}),
-  http('GET','/docs/index',null,{baseUrl:altSefin,timeoutMs:16000}),
-  http('GET','/'+settings().cLocEmi+'/convenio',null,{baseUrl:adnBase,timeoutMs:16000})
- ]);
- const decode=(result,system)=>{
+ const testKey=digits(env('NFSE_NACIONAL_TEST_KEY'));
+ const knownKey=/^\d{50}$/.test(testKey);
+ const probes=[
+  {label:'SEFIN produção v1.01 com A1',baseUrl:prodV1,path:knownKey?'/nfse/'+testKey:'/docs/index',kind:knownKey?'nfse':'docs'},
+  {label:'SEFIN produção v1.02 com A1',baseUrl:prodV2,path:knownKey?'/nfse/'+testKey:'/docs/index',kind:knownKey?'nfse':'docs'},
+  {label:'SEFIN produção IPv4 sem A1',baseUrl:prodV1,path:'/docs/index',anonymous:true},
+  {label:'SEFIN restrita com A1',baseUrl:restricted,path:'/docs/index'},
+  {label:'SEFIN restrita IPv4 sem A1',baseUrl:restricted,path:'/docs/index',anonymous:true},
+  {label:'ADN parâmetros municipais',baseUrl:adnBase,path:'/'+settings().cLocEmi+'/convenio'}
+ ];
+ if(knownKey)probes.push({label:'ADN eventos de uma nota já emitida',baseUrl:'https://adn.nfse.gov.br/contribuintes',path:'/NFSe/'+testKey+'/Eventos',kind:'events'});
+ // Somente GET: nenhuma DPS criada ou transmitida. Não registrar chaves nem XML fiscais nos logs.
+ const settled=await Promise.allSettled(probes.map(p=>http('GET',p.path,null,{baseUrl:p.baseUrl,anonymous:p.anonymous,timeoutMs:14000})));
+ const results=settled.map((result,index)=>{
+  const p=probes[index],system=p.label;
   if(result.status==='rejected'){
    const e=result.reason;
-   return {system,connected:false,reachable:false,code:String(e?.code||''),phase:String(e?.networkPhase||''),events:e?.networkEvents||[],error:String(e?.message||'Falha').slice(0,260)};
+   return {system,connected:false,reachable:false,code:String(e?.code||''),phase:String(e?.networkPhase||''),events:e?.networkEvents||[],error:String(e?.message||'Falha').replace(/\d{30,}/g,'[identificador]').slice(0,220)};
   }
-  const r=result.value,code=Number(r.status||0);
-  return {system,reachable:code>0,connected:code>=200&&code<300,httpStatus:code};
- };
- const docsSefin=decode(probes[0],'Sefin com A1');
- const anonymousDocs=decode(probes[1],'Sefin sem A1 IPv4');
- const docsIpv6=decode(probes[2],'Sefin sem A1 IPv6');
- const oldSefin=decode(probes[3],'Sefin rota alternativa');
- const parametros=decode(probes[4],'ADN Parametros Municipais');
- const options=[docsSefin,anonymousDocs,docsIpv6,oldSefin];
- const sefin=options.find(p=>p.connected)||options.find(p=>p.reachable)||docsSefin;
+  const r=result.value,code=Number(r.status||0),connected=code>=200&&code<300;
+  const out={system,reachable:code>0,connected,httpStatus:code};
+  if(p.kind==='nfse'){
+   out.documentoConfirmado=connected&&!!r.data?.nfseXmlGZipB64;
+   if(out.documentoConfirmado){
+    try{
+     const body=expandXml(r.data.nfseXmlGZipB64);
+     out.parametrosDps=Object.fromEntries(['cTribNac','cTribMun','cNBS','opSimpNac','regApTribSN','tpRetISSQN','tribISSQN','indTotTrib','pTotTribSN','regApIBSCBSN','cAtvSN'].map(k=>[k,extractValue(body,k)]).filter(([,v])=>v));
+    }catch{out.documentoConfirmado=false;}
+   }
+  }
+  if(p.kind==='events')out.consultaEventos=connected;
+  return out;
+ });
+ const sefinProbes={producaoV1:results[0],producaoV2:results[1],producaoAnonima:results[2],restrita:results[3],restritaAnonima:results[4]};
+ const sefin=status.environment==='producao'?results[0]:results[3];
  return {provider:'Sefin Nacional',environment:status.environment,configured:status.configured,
   enabled:status.enabled,missing:status.missing,connected:sefin.connected,reachable:sefin.reachable,
   httpStatus:sefin.httpStatus||0,testOnly:true,transmitted:false,
-  sefin,parametros,sefinProbes:{docsSefin,anonymousDocs,docsIpv6,oldSefin},
+  sefin,parametros:results[5],sefinProbes,adnEventos:results[6]||null,
   message:'Diagnóstico apenas leitura: nenhuma DPS enviada.'};
 }
 function localTime(){
