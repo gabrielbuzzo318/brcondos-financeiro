@@ -3,7 +3,14 @@
   // Emissões novas: Sefin Nacional. Documentos GISS: somente consulta histórica.
   const apiRoot='/api/nfse/nacional';
   const locked=new Set(['emitida_nfse','cancelada_nfse']);
-  const rowById=id=>(nfse||[]).find(x=>String(x.id)===String(id));
+  const rowById=id=>id&&typeof id==='object'?(nfse||[]).find(x=>x===id):(nfse||[]).find(x=>String(x.id)===String(id));
+  const rowForTr=tr=>{
+    const rps=tr.cells[0]?.querySelector('b')?.textContent?.trim();
+    const matches=(nfse||[]).filter(x=>String(x.id)===String(tr.dataset.id)&&String(x.competence||'')===tr.dataset.comp&&String(x.rpsNumber||'-')===rps);
+    return matches.length===1?matches[0]:null;
+  };
+  const keyOf=value=>String(value||'').trim().replace(/^NFS(?=[A-Z0-9]{50}$)/i,'').toUpperCase();
+  const validKey=value=>/^[A-Z0-9]{50}$/.test(keyOf(value));
   const legacy=x=>!!((String(x?.competence||'')&&String(x.competence)<='2026-10')||x?.gissOrigin||x?.gissProtocol||x?.gissInternalId||(locked.has(x?.status)&&!x?.nationalKey));
   const isDecember=row=>String(row?.competence||'')==='2026-12';
   const originalCanEmit=nfseCanEmit;
@@ -156,8 +163,7 @@
   window.emitAllNfse=async function(){
     try{await readiness();}catch(e){return alert(e.message);}
     if(!(nfse||[]).some(x=>isDecember(x)&&x.status==='emitida_nfse'&&x.nationalKey))return alert('Emita primeiro UMA nota de dezembro e confira o retorno oficial antes de usar Emitir todas.');
-    const ids=new Set([...document.querySelectorAll('#view-nfse tbody tr[data-id]')].filter(tr=>tr.style.display!=='none').map(tr=>String(tr.dataset.id)));
-    const visible=(nfse||[]).filter(x=>ids.has(String(x.id))),eligible=[],skipped=[];
+    const visible=[...new Set([...document.querySelectorAll('#view-nfse tbody tr[data-id]')].filter(tr=>tr.style.display!=='none').map(rowForTr).filter(Boolean))],eligible=[],skipped=[];
     visible.forEach(row=>{try{guard(row);eligible.push(row);}catch{skipped.push(row);}});
     if(!eligible.length)return alert('Nenhum rascunho nacional apto no filtro atual.');
     const total=eligible.reduce((s,x)=>s+Number(x.value||0),0);
@@ -191,7 +197,7 @@
     const row=rowById(id);if(!row||legacy(row))return;
     try{
       if(!row.nationalKey&&!row.nationalIdDps)return alert('Sem identificador nacional.');
-      const d=row.nationalKey?await api('/nfse/'+encodeURIComponent(row.nationalKey)):
+      const d=validKey(row.nationalKey)?await api('/nfse/'+encodeURIComponent(keyOf(row.nationalKey))):
         await api('/dps/'+encodeURIComponent(row.nationalIdDps));
       if(d.found===false){
         // Só destravar a falha E2400 anterior à transmissão, mantendo a identidade original.
@@ -206,8 +212,8 @@
         }
         return alert('DPS não encontrada no Portal Nacional. Se houver envio sem confirmação, confira o documento antes de reenviar.');
       }
-      const key=d.chaveAcesso||row.nationalKey;
-      if(!key)return alert('Chave de acesso não retornada. Não reenviar sem verificar no portal.');
+      const key=keyOf(d.chaveAcesso||row.nationalKey);
+      if(!validKey(key))return alert('Chave de acesso não retornada. Não reenviar sem verificar no portal.');
       const full=d.xml?d:await api('/nfse/'+encodeURIComponent(key));
       if(!full.xml||!full.chaveAcesso)return alert('Retorno inconclusivo: confira pelo portal.');
       row.nationalKey=full.chaveAcesso;row.nationalXml=full.xml;
@@ -216,9 +222,9 @@
     }catch(e){alert('Não foi possível consultar NFS-e:\n'+e.message);}
   };
   window.downloadNationalPdf=function(id){
-    const key=String(rowById(id)?.nationalKey||'');
-    if(!/^\d{50}$/.test(key))return alert('Chave nacional ainda indisponível.');
-    window.open('https://www.nfse.gov.br/EmissorNacional/Notas/Download/DANFSe/'+key,'_blank','noopener');
+    const row=rowById(id),key=keyOf(row?.nationalKey);
+    if(!validKey(key))return alert('Chave nacional ainda indisponível. Consulte Nacional primeiro.');
+    window.open('https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave='+encodeURIComponent(key),'_blank','noopener');
   };
   window.downloadNationalXml=function(id){
     const row=rowById(id);if(!row?.nationalXml)return alert('XML oficial indisponível. Consulte a nota.');
@@ -249,24 +255,29 @@
     const bulk=buttons.find(b=>/Emitir todas/i.test(b.textContent||''));
     if(bulk){bulk.textContent='⚡ Emitir todas • Nacional';bulk.onclick=()=>window.emitAllNfse();}
     [...view.querySelectorAll('tbody tr[data-id]')].forEach(tr=>{
-      const row=rowById(tr.dataset.id),actions=tr.querySelector('td:last-child .actions');
+      const row=rowForTr(tr),actions=tr.querySelector('td:last-child .actions');
       if(!row||!actions)return;
       if(isDecember(row)){
         const tax=tr.children[4];if(tax)tax.textContent='ISS no DAS';
+        // O id interno legado pode coincidir; vincular emissão e consulta à DPS visível.
+        for(const button of actions.querySelectorAll('button')){
+          if(/Emitir NF/i.test(button.textContent||'')){button.removeAttribute('onclick');button.onclick=()=>window.emitNfseOne(row);}
+          if(/Prévia XML/i.test(button.textContent||'')){button.removeAttribute('onclick');button.onclick=()=>window.previewNfseXml(row);}
+        }
       }
       if(row.nationalKey||row.nationalIdDps){
         [...actions.querySelectorAll('button')].forEach(b=>{if(/Giss|Cancelar NF|PDF/i.test(b.textContent||'')||(row.status==='enviando_nfse'&&/Emitir NF|Prévia XML/i.test(b.textContent||'')))b.remove();});
         if(!actions.querySelector('.national-consult')){
           const b=document.createElement('button');b.className='btn small national-consult';b.textContent='Consultar Nacional';
-          b.onclick=()=>window.consultarNfseNacional(row.id);actions.appendChild(b);
+          b.onclick=()=>window.consultarNfseNacional(row);actions.appendChild(b);
         }
         if(row.nationalKey&&!actions.querySelector('.national-pdf')){
           const b=document.createElement('button');b.className='btn small primary national-pdf';b.textContent='PDF Portal Nacional';
-          b.onclick=()=>window.downloadNationalPdf(row.id);actions.appendChild(b);
+          b.onclick=()=>window.downloadNationalPdf(row);actions.appendChild(b);
         }
         if(row.nationalXml&&!actions.querySelector('.national-xml')){
           const b=document.createElement('button');b.className='btn small primary national-xml';b.textContent='XML oficial';
-          b.onclick=()=>window.downloadNationalXml(row.id);actions.appendChild(b);
+          b.onclick=()=>window.downloadNationalXml(row);actions.appendChild(b);
         }
       }else if(legacy(row)||!isDecember(row)){
         [...actions.querySelectorAll('button')].forEach(b=>{if(/Emitir NF|Prévia XML/i.test(b.textContent||''))b.remove();});

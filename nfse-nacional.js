@@ -10,6 +10,8 @@ import { config } from './config.js';
 // Nenhuma emissão nacional é liberada enquanto os campos fiscais não forem configurados.
 const trim=(v)=>String(v??'').trim();
 const digits=(v)=>trim(v).replace(/\D/g,'');
+const nationalKey=(v)=>trim(v).replace(/^NFS(?=[A-Z0-9]{50}$)/i,'').toUpperCase();
+const validNationalKey=v=>/^[A-Z0-9]{50}$/.test(nationalKey(v));
 const env=(name,def='')=>trim(process.env[name]??def);
 const xml=(v)=>trim(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
 const tag=(name,value)=>trim(value)?'<'+name+'>'+xml(value)+'</'+name+'>':'';
@@ -138,8 +140,8 @@ export async function testNationalConnection(){
  const prodV2='https://sefin.nfse.gov.br/v2';
  const restricted='https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional';
  const adnBase=status.environment==='producao'?'https://adn.nfse.gov.br/parametrizacao':'https://adn.producaorestrita.nfse.gov.br/parametrizacao';
- const testKey=digits(env('NFSE_NACIONAL_TEST_KEY'));
- const knownKey=/^\d{50}$/.test(testKey);
+ const testKey=nationalKey(env('NFSE_NACIONAL_TEST_KEY'));
+ const knownKey=validNationalKey(testKey);
  const probes=[
   {label:'SEFIN produção v1.01 com A1',baseUrl:prodV1,path:knownKey?'/nfse/'+testKey:'/docs/index',kind:knownKey?'nfse':'docs'},
   {label:'SEFIN produção v1.02 com A1',baseUrl:prodV2,path:knownKey?'/nfse/'+testKey:'/docs/index',kind:knownKey?'nfse':'docs'},
@@ -173,6 +175,20 @@ export async function testNationalConnection(){
  });
  const sefinProbes={producaoV1:results[0],producaoV2:results[1],producaoAnonima:results[2],restrita:results[3],restritaAnonima:results[4]};
  const sefin=status.environment==='producao'?results[1]:results[3];
+ let pdfProbe=null;
+ if(knownKey){
+  try{
+   const check=await consultNationalNfse(testKey);
+   pdfProbe={xmlConfirmado:!!check.xml,keyValida:check.chaveAcesso===testKey};
+   for(const [label,url] of [['portal','https://www.nfse.gov.br/EmissorNacional/Notas/Download/DANFSe/'+testKey],['consulta','https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave='+testKey]]){
+    try{
+     const res=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Accept:'application/pdf,text/html,*/*'}});
+     pdfProbe[label]={status:res.status,contentType:res.headers.get('content-type')||'',redirect:!!res.headers.get('location')};
+     await res.body?.cancel();
+    }catch(e){pdfProbe[label]={error:String(e.message)};}
+   }
+  }catch(e){pdfProbe={xmlConfirmado:false,error:String(e.message)};}
+ }
  // Confere o formato e a resposta do endpoint de DPS sem enviar uma nota.
  let dpsProbe;
  try{
@@ -190,7 +206,7 @@ export async function testNationalConnection(){
  return {provider:'Sefin Nacional',environment:status.environment,configured:status.configured,
   enabled:status.enabled,missing:status.missing,connected:sefin.connected,reachable:sefin.reachable,
   httpStatus:sefin.httpStatus||0,testOnly:true,transmitted:false,
-  sefin,parametros:results[5],sefinProbes,adnEventos:results[6]||null,dpsProbe,
+  sefin,parametros:results[5],sefinProbes,adnEventos:results[6]||null,dpsProbe,pdfProbe,
   message:'Diagnóstico apenas leitura: nenhuma DPS enviada.'};
 }
 function localTime(at=Date.now()){
@@ -298,11 +314,15 @@ export async function consultNationalDps(id){
  return {...res.data,found:true,idDps:canonical,httpStatus:res.status};
 }
 export async function consultNationalNfse(chave){
- if(!/^\d{50}$/.test(digits(chave)))fail('Chave de acesso da NFS-e inválida.');
+ chave=nationalKey(chave);
+ if(!validNationalKey(chave))fail('Chave de acesso da NFS-e inválida (50 caracteres).');
  const res=await http('GET','/nfse/'+encodeURIComponent(chave));
  if(res.status<200||res.status>=300)fail('Falha ao consultar a NFS-e nacional (HTTP '+res.status+').',502,res.data);
  const xmlContent=expandXml(res.data.nfseXmlGZipB64);
- return {...res.data,xml:xmlContent,numero:extractValue(xmlContent,'nNFSe'),chaveAcesso:res.data.chaveAcesso||chave};
+ const info=new DOMParser().parseFromString(xmlContent,'application/xml').getElementsByTagNameNS('*','infNFSe')[0];
+ const xmlKey=nationalKey(info?.getAttribute('Id'));
+ if(!info||xmlKey!==chave)fail('XML nacional não corresponde à chave solicitada.',502);
+ return {...res.data,xml:xmlContent,numero:extractValue(xmlContent,'nNFSe'),chaveAcesso:xmlKey};
 }
 const emissionsInFlight=new Set();
 export async function emitNational(payload){
@@ -346,15 +366,18 @@ export async function emitNational(payload){
     mensagem:'Retorno sem documento fiscal: consulte a DPS antes de reenviar.',response:data};
  }
  const signedXml=expandXml(data.nfseXmlGZipB64);
+ const info=new DOMParser().parseFromString(signedXml,'application/xml').getElementsByTagNameNS('*','infNFSe')[0];
+ const key=nationalKey(data.chaveAcesso||info?.getAttribute('Id'));
+ if(!validNationalKey(key)||!info||nationalKey(info.getAttribute('Id'))!==key)return {sucesso:false,precisaConferir:true,idDps:preview.idDps,chaveAcesso:validNationalKey(key)?key:'',mensagem:'Retorno sem chave/XML nacional consistente; consulte a DPS.'};
  return {sucesso:true,provider:'Sefin Nacional',idDps:preview.idDps,
-  chaveAcesso:data.chaveAcesso||extractValue(signedXml,'Id').replace(/^NFS/,''),
+  chaveAcesso:key,
   numero:extractValue(signedXml,'nNFSe'),xml:signedXml,response:{ambiente:h.environment}};
  }finally{emissionsInFlight.delete(preview.idDps);}
 }
 /** Teste técnico autorizado: consulta nota real somente por GET; POST EXCLUSIVO em produção restrita. */
 export async function testNationalHomologation(){
- const key=digits(env('NFSE_NACIONAL_TEST_KEY'));
- if(!/^\d{50}$/.test(key))fail('Chave de uma nota anterior não configurada para teste.');
+ const key=nationalKey(env('NFSE_NACIONAL_TEST_KEY'));
+ if(!validNationalKey(key))fail('Chave de uma nota anterior não configurada para teste.');
  const source=await http('GET','/nfse/'+key,null,{baseUrl:'https://sefin.nfse.gov.br/SefinNacional',timeoutMs:20000});
  if(source.status!==200||!source.data?.nfseXmlGZipB64)fail('Não foi possível obter documento de teste anterior.',502);
  const original=expandXml(source.data.nfseXmlGZipB64);
