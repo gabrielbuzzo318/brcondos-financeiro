@@ -277,7 +277,7 @@ export async function consultNationalDps(id){
  const numeric=match[1],canonical='DPS'+numeric;
  const res=await http('GET','/dps/'+encodeURIComponent(numeric));
  const codigo=res.data?.erro?.codigo||res.data?.erros?.[0]?.codigo||null;
- if(res.status===404)return {found:false,idDps:canonical,httpStatus:404,codigo};
+ if(res.status===404&&codigo==='E2404')return {found:false,idDps:canonical,httpStatus:404,codigo};
  if(res.status<200||res.status>=300)fail('Falha ao consultar a DPS nacional (HTTP '+res.status+').',502,res.data);
  return {...res.data,found:true,idDps:canonical,httpStatus:res.status};
 }
