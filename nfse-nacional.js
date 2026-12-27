@@ -223,7 +223,7 @@ function buildXml(payload,s){
  const trib='<trib><tribMun>'+tag('tribISSQN',s.tribISSQN)+tag('tpRetISSQN',s.tpRetISSQN)+((s.tribISSQN==='1'&&aliquota>0&&!(s.opSimpNac==='3'&&s.regApTribSN==='1'))?tag('pAliq',aliquota.toFixed(2)):'')+'</tribMun><totTrib>'+totTrib+'</totTrib></trib>';
  const xmlText='<?xml version="1.0" encoding="UTF-8"?>'+
  '<DPS xmlns="'+docNamespace+'" versao="1.02"><infDPS Id="'+id+'">'+
- tag('tpAmb',s.environment==='producao'?'1':'2')+tag('dhEmi',now)+tag('verAplic','BRCONDOS-Financeiro-2.0')+
+ tag('tpAmb',s.environment==='producao'?'1':'2')+tag('dhEmi',now)+tag('verAplic','BRCONDOS-2.0')+
  tag('serie',s.serie)+tag('nDPS',nDPS)+tag('dCompet',competencia)+tag('tpEmit','1')+tag('finNFSe','0')+
  tag('cLocEmi',s.cLocEmi)+prest+tomadorXml(payload.tomador)+tag('indDest','0')+serv+
  '<valores><vServPrest>'+tag('vServ',valor.toFixed(2))+'</vServPrest>'+trib+'</valores>'+ibs+
