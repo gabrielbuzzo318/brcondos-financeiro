@@ -1,6 +1,7 @@
 (function(){
   function num(v){const n=Number(v||0);return Number.isFinite(n)?n:0;}
-  function isLockedNf(x){return ['emitida_nfse','cancelada_nfse'].includes(String(x?.status||''));}
+  function isLockedNf(x){return !!(x?.nationalKey||x?.nationalIdDps||x?.nfseNumber||x?.gissOrigin||x?.gissProtocol||x?.gissInternalId||String(x?.status||'rascunho')!=='rascunho');}
+  function isDecemberAdm(b){return /^2027-01-\d{2}$/.test(String(b?.due||''))&&!!b?.billingBreakdown&&String(b?.section||'').toUpperCase()!=='CONTABIL'&&(/^FATURAMENTO\s+ADM\b/i.test(String(b?.description||''))||String(b?.section||'').toUpperCase()==='ADM');}
   function isLockedReceipt(x){return String(x?.status||'')==='gerado';}
 
   function detailSegment(details,kind){
@@ -45,8 +46,10 @@
     return num(d.dbe)+num(d.moduloCobranca)+num(d.moduloManutencao)+num(d.assembleiaExtra)+num(d.rpa)+num(d.livros)+num(d.dp);
   }
 
-  function syncSplitBilling(){
+  function syncSplitBilling(onlyDecember=false){
+    onlyDecember=onlyDecember===true;
     const source=boletos.filter(b=>{
+      if(onlyDecember&&!isDecemberAdm(b))return false;
       if(!b.competence)return false;
       const d=b.billingBreakdown||{};
       const isNewCont=String(b.section||'').toUpperCase()==='CONTABIL' && num(d.honorarioCont)>0;
@@ -156,14 +159,20 @@
       }
 
       // NFS-e = HNO ADM COND + FOPAG + SPED-EFD + E-SOCIAL.
+      const nfCompetence=isDecemberAdm(b)?'2026-12':b.competence;
       if(honorario>0 && c){
+        // Um faturamento ADM mensal por condomínio: nunca cria segunda nota sem revisão.
+        const duplicate=nfCompetence==='2026-12'&&nfse.some(x=>x!==nfExisting&&String(x.competence)==='2026-12'&&(String(x.clientId||'')===String(c.id||'')&&!!c.id||looseName(x.client)===looseName(c.name||b.client)));
+        if(duplicate){locked++;if(onlyDecember)return;}
+        else {
         if(nfExisting){
           if(isLockedNf(nfExisting)){
             if(Math.abs(num(nfExisting.value)-honorario)>0.005)locked++;
           }else{
             nfExisting.clientId=c.id||b.clientId||0;
             nfExisting.client=c.name||b.client;
-            nfExisting.competence=b.competence;
+            if(nfExisting.competence!==nfCompetence)nfExisting.serviceDate='';
+            nfExisting.competence=nfCompetence;
             nfExisting.value=honorario;
             nfExisting.description='Honorários Administrativos';
             nfExisting.billingSplitType='honorario_adm';
@@ -173,18 +182,20 @@
           nfse.push({
             id:Date.now()+i+Math.floor(Math.random()*100),sourceBoletoId:b.id,
             clientId:c.id||b.clientId||0,client:c.name||b.client,
-            competence:b.competence,value:honorario,description:'Honorários Administrativos',
+            competence:nfCompetence,value:honorario,description:'Honorários Administrativos',
             rpsNumber:nextRpsNumber(),issueDate:today(),serviceDate:'',aliquotaPct:null,status:'rascunho',
             nfseNumber:'',verificationCode:'',gissProtocol:'',lastError:'',gissResponse:null,
             billingSplitType:'honorario_adm'
           });
           nfCreated++;
         }
+        }
       }else if(honorario<=0 && nfExisting && !isLockedNf(nfExisting)){
         nfse=nfse.filter(x=>x.id!==nfExisting.id);
         nfUpdated++;
       }
 
+      if(onlyDecember)return;
       // Recibo = TODOS OS DEMAIS CAMPOS.
       if(receiptValue>0){
         const issueDate=receiptDefaultIssueDate(b.competence,b.due||'');
@@ -221,13 +232,13 @@
     });
 
     saveData('nfse',nfse);
-    saveData('receipts',receipts);
+    if(!onlyDecember)saveData('receipts',receipts);
     renderAll();
 
     alert(
-      'SINCRONIZAÇÃO CONCLUÍDA ✅\n\n'+
+      (onlyDecember?'DEZEMBRO/2026 — NFS-e':'SINCRONIZAÇÃO CONCLUÍDA ✅')+'\n\n'+
       'NFS-e (Honorários Administrativos): '+(nfCreated+nfUpdated)+'\n'+
-      'Recibos (demais valores + Honorário Cont): '+(recCreated+recUpdated)+'\n'+
+      (onlyDecember?'Recibos: não alterados\n':'Recibos (demais valores + Honorário Cont): '+(recCreated+recUpdated)+'\n')+
       'Já sincronizados: '+ignored+'\n'+
       'Cliente não encontrado: '+missingClient+(missingClientNames.length?' ('+[...new Set(missingClientNames)].join(', ')+')':'')+'\n'+
       'Documentos já emitidos/gerados e preservados: '+locked+
@@ -235,6 +246,7 @@
     );
   }
 
+  window.syncNationalDecemberBilling=()=>syncSplitBilling(true);
   window.syncBillingFromBoletos=syncSplitBilling;
   window.syncNfseFromBoletos=syncSplitBilling;
 

@@ -71,10 +71,10 @@ export function nationalHealth(){
  return {
   provider:'Sefin Nacional',environment:s.environment,
   url:urlBase(),configured:missing.length===0,enabled:s.enabled,
-  ready:s.enabled&&missing.length===0,
+  ready:s.enabled&&missing.length===0&&s.environment==='producao',
   certificadoEncontrado:!!config.giss.certPfxPath&&fs.existsSync(config.giss.certPfxPath),
   missing,
-  blockingMessage:!s.enabled?'Transmissão nacional ainda não habilitada: aguardando validação fiscal e homologação.':missing.length?'Faltam parâmetros para emissão nacional.':''
+  blockingMessage:!s.enabled?'Transmissão nacional ainda não habilitada: aguardando validação fiscal e homologação.':missing.length?'Faltam parâmetros para emissão nacional.':s.environment!=='producao'?'Emissão real exige ambiente de produção.':''
  };
 }
 function certificate(){
@@ -274,10 +274,16 @@ export async function consultNationalNfse(chave){
  const xmlContent=expandXml(res.data.nfseXmlGZipB64);
  return {...res.data,xml:xmlContent,numero:extractValue(xmlContent,'nNFSe'),chaveAcesso:res.data.chaveAcesso||chave};
 }
+const emissionsInFlight=new Set();
 export async function emitNational(payload){
  const h=nationalHealth();
  if(!h.ready)fail('Emissão nacional bloqueada: parâmetros fiscais e homologação pendentes.',409,h.missing);
+ // Novembro já tem documentos emitidos fora do sistema; liberar apenas o ciclo confirmado.
+ if(!/^2026-12-\d{2}$/.test(trim(payload?.competencia)))fail('A emissão está liberada somente para dezembro/2026. Novembro precisa de conciliação e janeiro/2027 de validação do novo layout.',409);
  const preview=nationalPreview(payload);
+ if(emissionsInFlight.has(preview.idDps))fail('Esta DPS já está sendo processada. Consulte antes de reenviar.',409);
+ emissionsInFlight.add(preview.idDps);
+ try{
  // Consulta obrigatória da DPS antes de transmitir; retornos inconclusivos não são reenviados.
  const prior=await consultNationalDps(preview.idDps);
  if(prior.found){
@@ -294,7 +300,7 @@ export async function emitNational(payload){
  const data=res.data||{};
  if(res.status<200||res.status>=300){
   return {sucesso:false,provider:'Sefin Nacional',httpStatus:res.status,idDps:preview.idDps,
-    erros:data.erros||[],mensagem:data.mensagem||data.message||'DPS rejeitada.',response:data};
+    erros:(data.erros||[]).map(e=>({codigo:e.codigo||e.Codigo||e.code, mensagem:e.mensagem||e.Mensagem||e.descricao||e.Descricao||e.message, correcao:e.correcao||e.Correcao||e.complemento||e.Complemento})),mensagem:data.mensagem||data.message||'DPS rejeitada.',response:data};
  }
  if(!data.chaveAcesso&&!data.nfseXmlGZipB64){
   return {sucesso:false,precisaConferir:true,idDps:preview.idDps,
@@ -304,6 +310,7 @@ export async function emitNational(payload){
  return {sucesso:true,provider:'Sefin Nacional',idDps:preview.idDps,
   chaveAcesso:data.chaveAcesso||extractValue(signedXml,'Id').replace(/^NFS/,''),
   numero:extractValue(signedXml,'nNFSe'),xml:signedXml,response:{ambiente:h.environment}};
+ }finally{emissionsInFlight.delete(preview.idDps);}
 }
 /** Teste técnico autorizado: consulta nota real somente por GET; POST EXCLUSIVO em produção restrita. */
 export async function testNationalHomologation(){
@@ -330,7 +337,12 @@ export async function testNationalHomologation(){
  const baseUrl='https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional';
  const result=await http('POST','/nfse',JSON.stringify({dpsXmlGZipB64:gzipSync(Buffer.from(signed,'utf8')).toString('base64')}),{baseUrl,timeoutMs:30000});
  const data=result.data||{};
- const errors=Array.isArray(data.erros)?data.erros.map(e=>({codigo:e.codigo,descricao:String(e.descricao||e.mensagem||'').slice(0,200),complemento:String(e.complemento||e.correcao||'').slice(0,250)})):[];
+ const errorText=v=>String(v??'').replace(/\d{11,}/g,'[identificador]').slice(0,350);
+ const errors=Array.isArray(data.erros)?data.erros.map(e=>{
+  if(typeof e==='string')return {descricao:errorText(e)};
+  const normalized=Object.fromEntries(Object.entries(e||{}).map(([k,v])=>[k.toLowerCase(),v]));
+  return {codigo:errorText(normalized.codigo||normalized.code),descricao:errorText(normalized.descricao||normalized.mensagem||normalized.message||normalized.description),complemento:errorText(normalized.complemento||normalized.correcao||normalized.detail||normalized.details),campos:Object.keys(normalized)};
+ }):[];
  return {ambiente:'homologacao',httpStatus:result.status,sucesso:result.status>=200&&result.status<300&&!!data.chaveAcesso&&!!data.nfseXmlGZipB64,erros:errors,
   mensagem:errors.length?'Rejeição em homologação':String(data.mensagem||data.message||'').slice(0,200),semValidadeFiscal:true};
 }
