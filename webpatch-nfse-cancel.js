@@ -75,7 +75,7 @@
       const actions=tr.querySelector('.actions');
       if(!actions)return;
       actions.querySelector('.br-cancel-nfse')?.remove();
-      if(row.status!=='emitida_nfse'||!row.nfseNumber)return;
+      if(row.nationalKey||row.nationalIdDps||row.status!=='emitida_nfse'||!row.nfseNumber)return;
       const btn=document.createElement('button');
       btn.type='button';
       btn.className='btn small danger br-cancel-nfse';

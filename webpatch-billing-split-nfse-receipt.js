@@ -86,7 +86,9 @@
     try{
       if(before!==JSON.stringify(receipts)){
         saveData('receipts',receipts);
-        if(typeof window.brcondosFlushSharedState==='function')await window.brcondosFlushSharedState();
+        if(typeof window.brcondosFlushSharedState!=='function')throw new Error('Sincronização indisponível.');
+        const result=await window.brcondosFlushSharedState();
+        if(!result?.ok||!result.updated_at)throw new Error('Gravação compartilhada não confirmada.');
       }
       renderAll();
       const filter=document.getElementById('receipt_comp_filter');

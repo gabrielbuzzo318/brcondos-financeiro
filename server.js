@@ -5,7 +5,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
-import { nationalHealth, testNationalConnection, testNationalHomologation, nationalPreview, emitNational, consultNationalDps, consultNationalNfse } from './nfse-nacional.js';
+import { nationalHealth, testNationalConnection, testNationalHomologation, nationalPreview, emitNational, consultNationalDps, consultNationalNfse, cancelNational, consultNationalCancellation } from './nfse-nacional.js';
 import {
   buildGissPreview,
   cancelarNfseGiss,
@@ -103,6 +103,39 @@ app.post('/api/nfse/nacional/preview', route(req => nationalPreview(req.body || 
 app.post('/api/nfse/nacional/emitir', requireWriteAccess, route(req => emitNational(req.body || {})));
 app.get('/api/nfse/nacional/dps/:id', route(req => consultNationalDps(req.params.id)));
 app.get('/api/nfse/nacional/nfse/:chave', route(req => consultNationalNfse(req.params.chave)));
+
+app.get('/api/nfse/nacional/nfse/:chave/cancelamento', route(req => consultNationalCancellation(req.params.chave)));
+app.post('/api/nfse/nacional/cancelar', requireWriteAccess, requireRecentNfsePassword, route(async req => {
+  const payload=req.body||{};
+  const key=String(payload.chaveAcesso||'');
+  const number=String(payload.numero||'');
+  const locate=snapshot=>{
+    const raw=snapshot?.data?.storage?.brcondos_nfse;
+    const rows=Array.isArray(raw)?raw:JSON.parse(raw||'[]');
+    const matches=rows.filter(x=>String(x.nationalKey||'').replace(/^NFS/,'')===key&&String(x.nfseNumber||'')===number);
+    if(matches.length!==1||!['emitida_nfse','cancelada_nfse'].includes(matches[0].status)){
+      const err=new Error('A nota não corresponde a um documento fiscal único na base compartilhada. Atualize os dados.');err.status=409;throw err;
+    }
+    return {rows,row:matches[0]};
+  };
+  locate(await getSharedState(req));
+  const event=await cancelNational(payload);
+  if(!event.cancelado)return event;
+  // Persiste a confirmação oficial na base central, mesmo se a aba se fechar.
+  // Em conflito, relê a revisão e modifica somente o registro de chave/numero exatos.
+  for(let attempt=0;attempt<3;attempt++){
+    try{
+      const snapshot=await getSharedState(req);
+      const {rows,row}=locate(snapshot);
+      Object.assign(row,{status:'cancelada_nfse',cancelDate:event.dataCancelamento,cancelCode:event.codigo,cancelReason:event.motivo,nationalCancelEventId:event.eventId,nationalCancelXml:event.xml,nationalCancelPending:false,lastError:''});
+      snapshot.data.storage.brcondos_nfse=JSON.stringify(rows);
+      await putSharedState(req,{data:snapshot.data,baseRevision:snapshot.updated_at});
+      return {...event,sharedSaved:true};
+    }catch(e){if(e.status!==409||attempt===2)return {...event,sharedSaved:false};}
+  }
+  return {...event,sharedSaved:false};
+}));
+
 app.get('/api/nfse/nacional/pdf/:chave',async(req,res)=>{
  try{
   const source=await consultNationalNfse(req.params.chave);

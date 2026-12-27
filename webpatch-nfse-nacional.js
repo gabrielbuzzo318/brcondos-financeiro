@@ -276,8 +276,18 @@
       const full=d.xml?d:await api('/nfse/'+encodeURIComponent(key));
       if(!full.xml||!full.chaveAcesso)return alert('Retorno inconclusivo: confira pelo portal.');
       row.nationalKey=full.chaveAcesso;row.nationalXml=full.xml;
-      row.nfseNumber=full.numero||row.nfseNumber;row.status='emitida_nfse';row.lastError='';
-      await persistNational();renderAll();alert('NFS-e nacional localizada ✅\n'+row.nationalKey);
+      row.nfseNumber=full.numero||row.nfseNumber;
+      let event;
+      try{event=await api('/nfse/'+encodeURIComponent(key)+'/cancelamento');}
+      catch(e){
+        // A consulta do documento ainda funciona; uma consulta de evento inconclusiva jamais reativa nota cancelada ou libera reenvio.
+        if(row.nationalCancelPending||row.status==='cancelada_nfse')return alert('NFS-e localizada, mas consulta de cancelamento inconclusiva. Confira o Portal Nacional.\n'+e.message);
+        row.status='emitida_nfse';row.lastError='';await persistNational();renderAll();
+        return alert('NFS-e nacional localizada. Não foi possível confirmar a situação do evento de cancelamento.\n'+e.message);
+      }
+      if(event.cancelado)applyCancellation(row,event);
+      else if(row.status!=='cancelada_nfse'){row.status='emitida_nfse';row.lastError='';row.nationalCancelPending=false;}
+      await persistNational();renderAll();alert(event.cancelado?'Cancelamento nacional confirmado.':'NFS-e nacional localizada ✅\n'+row.nationalKey);
     }catch(e){alert('Não foi possível consultar NFS-e:\n'+e.message);}
   };
   window.openNationalDanfse=function(id){
@@ -288,6 +298,7 @@
   window.downloadNationalPdf=async function(id){
     const row=rowById(id),key=keyOf(row?.nationalKey);
     if(!validKey(key)||!row.nfseNumber)return alert('Chave/número nacional ainda indisponível. Consulte Nacional primeiro.');
+    if(row.status==='cancelada_nfse')return alert('Nota cancelada. Consulte o Portal Nacional e o XML do cancelamento.');
     try{
       const url='/api/nfse/nacional/pdf/'+encodeURIComponent(key)+'?'+new URLSearchParams({numero:String(row.nfseNumber),rps:String(row.rpsNumber||'')});
       const resp=await fetch(url,{cache:'no-store'});
@@ -306,10 +317,71 @@
     const a=document.createElement('a');a.href=url;a.download='NFSE-'+(row.nfseNumber||row.nationalKey||row.id)+'.xml';
     document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
   };
+  function applyCancellation(row,event){
+    if(!event?.cancelado||keyOf(event.chaveAcesso)!==keyOf(row.nationalKey)||!event.xml||!event.eventId)throw new Error('Evento oficial não corresponde à nota.');
+    Object.assign(row,{status:'cancelada_nfse',cancelDate:event.dataCancelamento,cancelCode:event.codigo,cancelReason:event.motivo,nationalCancelEventId:event.eventId,nationalCancelXml:event.xml,nationalCancelPending:false,lastError:''});
+  }
   const oldCancel=window.openCancelNfse;
-  if(typeof oldCancel==='function')window.openCancelNfse=function(id){
-    if(rowById(id)?.nationalKey)return alert('Cancelamento nacional ainda não homologado. Utilize o Portal Nacional.');
-    return oldCancel.apply(this,arguments);
+  let pendingCancel=null,submittingCancel=false;
+  window.openCancelNfse=function(id){
+    const row=rowById(id);
+    if(!row?.nationalKey)return oldCancel?.apply(this,arguments);
+    if(window.brcondosIsReadOnly?.())return alert('Seu acesso é somente para consulta.');
+    if(row.status!=='emitida_nfse'||!validKey(row.nationalKey)||!row.nfseNumber)return alert('Somente uma NFS-e nacional emitida e ativa pode ser cancelada.');
+    if((nfse||[]).filter(x=>keyOf(x.nationalKey)===keyOf(row.nationalKey)).length!==1)return alert('Chave duplicada. Revise o cadastro antes de cancelar.');
+    if(row.nationalCancelPending)return alert('Existe uma solicitação sem confirmação. Use Consultar Nacional antes de reenviar.');
+    pendingCancel=row;
+    openModal('Cancelar NFS-e no Portal Nacional',`
+      <div class="notice" style="border-left-color:var(--danger);background:#fff5f5"><b>Atenção:</b> o cancelamento fiscal é irreversível pelo sistema. Nenhum boleto ou recibo será cancelado.</div>
+      <div class="modal-grid" style="margin-top:14px">
+        ${field('NFS-e',`<input value="${esc(row.nfseNumber)}" disabled>`)}
+        ${field('Cliente',`<input value="${esc(row.client)}" disabled>`)}
+        ${field('Valor',`<input value="${money(row.value)}" disabled>`)}
+        ${field('Motivo',`<select id="national_cancel_code"><option value="">Selecione</option><option value="1">1 - Erro na emissão</option><option value="2">2 - Serviço não prestado</option><option value="9">9 - Outros (incluindo duplicidade)</option></select>`)}
+      </div>
+      ${field('Justificativa obrigatória (15 a 255 caracteres)','<textarea id="national_cancel_reason" rows="3" maxlength="255" placeholder="Explique o motivo do cancelamento"></textarea>')}
+      ${field('Confirme sua senha de login','<input id="national_cancel_password" type="password" autocomplete="new-password" placeholder="Digite sua senha">')}
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn" onclick="closeModal()">Voltar</button><button id="national_cancel_submit" class="btn danger" onclick="confirmNationalCancellation()">Confirmar cancelamento fiscal</button></div>
+    `);
+  };
+  window.confirmNationalCancellation=async function(){
+    const row=pendingCancel;
+    if(submittingCancel||!row||row.status!=='emitida_nfse')return;
+    const code=String(document.getElementById('national_cancel_code')?.value||'');
+    const reason=String(document.getElementById('national_cancel_reason')?.value||'').trim().replace(/\s+/g,' ');
+    const fieldPassword=document.getElementById('national_cancel_password');
+    const password=String(fieldPassword?.value||'');
+    if(!['1','2','9'].includes(code)||[...reason].length<15||[...reason].length>255||!password)return alert('Informe motivo, justificativa de 15 a 255 caracteres e sua senha.');
+    if(!confirm('Cancelar definitivamente a NFS-e '+row.nfseNumber+' de '+row.client+' no Portal Nacional?'))return;
+    const btn=document.getElementById('national_cancel_submit');
+    submittingCancel=true;if(btn)btn.disabled=true;
+    let submitted=false;
+    try{
+      const auth=await fetch('/api/auth/verify-nfse-password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
+      const authData=await auth.json().catch(()=>({}));
+      if(!auth.ok)throw new Error(authData.error||'Senha inválida.');
+      if(fieldPassword)fieldPassword.value='';
+      row.nationalCancelPending=true;
+      await persistNational();
+      submitted=true;
+      const event=await api('/cancelar','POST',{chaveAcesso:keyOf(row.nationalKey),numero:String(row.nfseNumber),codigo:code,motivo:reason,confirmado:true});
+      applyCancellation(row,event);
+      closeModal();pendingCancel=null;
+      if(event.sharedSaved){
+        alert('NFS-e '+row.nfseNumber+' cancelada no Portal Nacional. O sistema será atualizado.');
+        sessionStorage.removeItem('brcondos_just_hydrated_at');location.reload();return;
+      }
+      await persistNational();
+      renderAll();alert('NFS-e '+row.nfseNumber+' cancelada no Portal Nacional.');
+    }catch(e){
+      if(submitted){closeModal();row.nationalCancelPending=true;renderAll();alert('Cancelamento não confirmado na base. NÃO reenvie antes de usar Consultar Nacional.\n'+e.message);}
+      else {row.nationalCancelPending=false;alert('Solicitação não transmitida: '+e.message);}
+    }finally{if(fieldPassword)fieldPassword.value='';if(btn)btn.disabled=false;submittingCancel=false;}
+  };
+  window.downloadNationalCancelXml=function(id){
+    const row=rowById(id);if(!row?.nationalCancelXml)return alert('Consulte Nacional para obter o XML do evento.');
+    const url=URL.createObjectURL(new Blob([row.nationalCancelXml],{type:'application/xml'}));
+    const a=document.createElement('a');a.href=url;a.download='CANCELAMENTO-NFSE-'+row.nfseNumber+'.xml';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   };
   const oldRender=window.renderNfse;
   if(typeof oldRender==='function')window.renderNfse=function(){
@@ -347,9 +419,15 @@
         }
         if(row.nationalKey&&!actions.querySelector('.national-pdf')){
           const b=document.createElement('button');b.className='btn small primary national-pdf';b.textContent='PDF (espelho)';b.title='PDF gerado com o XML autorizado da NFS-e';
-          b.onclick=()=>window.downloadNationalPdf(row);actions.appendChild(b);
+          b.onclick=()=>window.downloadNationalPdf(row);if(row.status!=='cancelada_nfse')actions.appendChild(b);
           const portal=document.createElement('button');portal.className='btn small national-portal';portal.textContent='DANFSe Portal Nacional';portal.title='Consultar e baixar DANFSe no Portal Nacional';
           portal.onclick=()=>window.openNationalDanfse(row);actions.appendChild(portal);
+        }
+        if(row.nationalKey&&row.status==='emitida_nfse'&&!row.nationalCancelPending&&!actions.querySelector('.national-cancel')&&!window.brcondosIsReadOnly?.()){
+          const b=document.createElement('button');b.className='btn small danger national-cancel';b.textContent='Cancelar NF';b.onclick=()=>window.openCancelNfse(row);actions.appendChild(b);
+        }
+        if(row.nationalCancelXml&&!actions.querySelector('.national-cancel-xml')){
+          const b=document.createElement('button');b.className='btn small national-cancel-xml';b.textContent='XML cancelamento';b.onclick=()=>window.downloadNationalCancelXml(row);actions.appendChild(b);
         }
         if(row.nationalXml&&!actions.querySelector('.national-xml')){
           const b=document.createElement('button');b.className='btn small primary national-xml';b.textContent='XML oficial';

@@ -337,6 +337,88 @@ export async function consultNationalNfse(chave){
  if(!info||xmlKey!==chave)fail('XML nacional não corresponde à chave solicitada.',502);
  return {...res.data,xml:xmlContent,numero:extractValue(xmlContent,'nNFSe'),chaveAcesso:xmlKey};
 }
+
+const cancellationsInFlight=new Set();
+const cancellationType='101101';
+function cancellationKey(value){
+ const key=nationalKey(value);
+ if(!/^\d{50}$/.test(key))fail('Chave nacional inválida: são necessários 50 algarismos.');
+ return key;
+}
+function cancelParameters(payload){
+ const key=cancellationKey(payload?.chaveAcesso);
+ const code=trim(payload?.codigo),reason=trim(payload?.motivo).replace(/\s+/g,' ');
+ const number=trim(payload?.numero);
+ if(payload?.confirmado!==true||!/^\d+$/.test(number))fail('Confirme expressamente a NFS-e que será cancelada.');
+ if(!['1','2','9'].includes(code))fail('Motivo de cancelamento inválido.');
+ if([...reason].length<15||[...reason].length>255||/[\u0000-\u001f\u007f]/.test(reason))fail('Descreva o motivo com 15 a 255 caracteres.');
+ return {key,code,reason,number};
+}
+function cancellationRequestXml({key,code,reason},cnpj,issuedAt){
+ const id='PRE'+key+cancellationType;
+ const xmlText='<pedRegEvento xmlns="'+docNamespace+'" versao="1.02"><infPedReg Id="'+id+'">'+
+ tag('tpAmb','1')+tag('verAplic','BRCONDOS-2.0')+tag('dhEvento',localTime(issuedAt))+
+ tag('CNPJAutor',cnpj)+tag('chNFSe',key)+'<e101101>'+tag('xDesc','Cancelamento de NFS-e')+
+ tag('cMotivo',code)+tag('xMotivo',reason)+'</e101101></infPedReg></pedRegEvento>';
+ return {id,xmlText};
+}
+function confirmedCancellation(data,key){
+ if(Number(data?.tipoAmbiente)!==1||!data?.eventoXmlGZipB64)fail('Evento sem confirmação fiscal de produção.',502);
+ const content=expandXml(data.eventoXmlGZipB64);
+ const doc=new DOMParser().parseFromString(content,'application/xml');
+ const info=doc.getElementsByTagNameNS(docNamespace,'infEvento')[0];
+ const request=info?.getElementsByTagNameNS(docNamespace,'infPedReg')[0];
+ const get=(node,name)=>node?.getElementsByTagNameNS(docNamespace,name)[0]?.textContent?.trim()||'';
+ const eventId=info?.getAttribute('Id')||'';
+ if(!info||!request||eventId!=='EVT'+key+cancellationType+'001'||
+    get(request,'chNFSe')!==key||get(request,'tpAmb')!=='1'||
+    !request.getElementsByTagNameNS(docNamespace,'e101101')[0]||Number(get(info,'nSeqEvento'))!==1||
+    !get(info,'dhProc'))fail('O XML do evento não comprova o cancelamento da chave solicitada.',502);
+ return {cancelado:true,chaveAcesso:key,eventId,xml:content,codigo:get(request,'cMotivo'),motivo:get(request,'xMotivo'),dataCancelamento:get(info,'dhProc')};
+}
+export async function consultNationalCancellation(chave){
+ const key=cancellationKey(chave);
+ const res=await http('GET','/nfse/'+key+'/eventos/'+cancellationType+'/1');
+ if(res.status===404&&Number(res.data?.tipoAmbiente)===1&&res.data?.dataHoraProcessamento&&!res.data?.eventoXmlGZipB64){
+  return {cancelado:false,httpStatus:404,chaveAcesso:key,dataHoraProcessamento:res.data.dataHoraProcessamento};
+ }
+ if(res.status<200||res.status>=300)fail('Consulta de cancelamento inconclusiva (HTTP '+res.status+').',502,res.data);
+ return confirmedCancellation(res.data,key);
+}
+export async function cancelNational(payload){
+ const h=nationalHealth(),s=settings();
+ if(!h.ready)fail('Cancelamento nacional indisponível: configuração de produção incompleta.',409);
+ const p=cancelParameters(payload);
+ if(cancellationsInFlight.has(p.key))fail('Uma solicitação para esta NFS-e está em andamento. Consulte o evento.',409);
+ cancellationsInFlight.add(p.key);
+ try{
+  // Confere o documento autorizado, o emitente e o número antes de qualquer POST.
+  const note=await consultNationalNfse(p.key);
+  const doc=new DOMParser().parseFromString(note.xml,'application/xml');
+  const info=doc.getElementsByTagNameNS(docNamespace,'infNFSe')[0];
+  const issuer=info?.getElementsByTagNameNS(docNamespace,'emit')[0];
+  const issuerCnpj=issuer?.getElementsByTagNameNS(docNamespace,'CNPJ')[0]?.textContent?.trim();
+  if(note.numero!==p.number||issuerCnpj!==s.cnpj||extractValue(note.xml,'tpAmb')!=='1')fail('Número, emitente ou ambiente da NFS-e não correspondem à solicitação.',409);
+  const prior=await consultNationalCancellation(p.key);
+  if(prior.cancelado)return {...prior,jaCancelada:true};
+  const clock=nationalIssueTime(prior);
+  const prepared=cancellationRequestXml(p,s.cnpj,clock.issuedAt);
+  const signed=signedDps(prepared.xmlText,prepared.id);
+  let res;
+  try{res=await http('POST','/nfse/'+p.key+'/eventos',JSON.stringify({pedidoRegistroEventoXmlGZipB64:gzipSync(Buffer.from(signed,'utf8')).toString('base64')}));}
+  catch(e){fail('Envio sem confirmação. Consulte o cancelamento antes de qualquer nova tentativa.',409,{precisaConferir:true});}
+  if(res.status>=200&&res.status<300){
+   try{return confirmedCancellation(res.data,p.key);}
+   catch{const verified=await consultNationalCancellation(p.key);if(verified.cancelado)return verified;fail('O retorno não confirmou o cancelamento. Consulte o evento.',409,{precisaConferir:true});}
+  }
+  // Um erro/duplicidade não prova que o evento não existe. Consulta novamente.
+  const verified=await consultNationalCancellation(p.key);
+  if(verified.cancelado)return {...verified,jaCancelada:true};
+  const messages=(res.data?.erros||[res.data?.erro]).filter(Boolean).map(e=>[e.codigo,e.descricao||e.mensagem,e.complemento].filter(Boolean).join(' - '));
+  fail('Cancelamento não confirmado (HTTP '+res.status+'). '+messages.join('; '),res.status>=500?502:422);
+ }finally{cancellationsInFlight.delete(p.key);}
+}
+
 const emissionsInFlight=new Set();
 export async function emitNational(payload){
  const h=nationalHealth();
