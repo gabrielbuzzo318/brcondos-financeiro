@@ -109,10 +109,10 @@
         const r=await oldFetch('/api/state',{
           method:'PUT',
           headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({data:{version:1,storage}})
+          body:JSON.stringify({baseRevision:sessionStorage.getItem(SHARED_REV)||'',data:{version:1,storage}})
         });
         const d=await r.json().catch(()=>({}));
-        if(!r.ok)throw new Error(d.error||('Não foi possível salvar a base compartilhada (HTTP '+r.status+').'));
+        if(!r.ok){if(r.status===409){try{const latest=await readSharedState();if(latest?.exists)showSharedUpdateNotice(latest);}catch(_){} }throw new Error(d.error||('Não foi possível salvar a base compartilhada (HTTP '+r.status+').'));}
         if(d.updated_at)sessionStorage.setItem(SHARED_REV,String(d.updated_at));
         pendingSharedState=null;
         removeSharedUpdateNotice();
@@ -153,7 +153,7 @@
     const rev=String(shared.updated_at||'');
     // Uma única hidratação forçada após a correção do fluxo de outubro.
     // O marcador impede recarregamentos repetidos da página.
-    const migrationKey='brcondos_oct2026_flow_refresh_v1';
+    const migrationKey='brcondos_sync_revision_20261227_v2';
     if(rev&&sessionStorage.getItem(SHARED_REV)===rev&&sessionStorage.getItem(migrationKey)==='done')return false;
     const storage=shared?.data?.storage;
     if(!storage||typeof storage!=='object')return false;
@@ -172,13 +172,7 @@
       const rev=String(shared.updated_at||'');
       if(!rev||sessionStorage.getItem(SHARED_REV)===rev)return;
 
-      // Alterações feitas pelo próprio usuário/sessão nunca devem provocar reload.
-      if(isOwnSharedUpdate(shared)){
-        sessionStorage.setItem(SHARED_REV,rev);
-        pendingSharedState=null;
-        removeSharedUpdateNotice();
-        return;
-      }
+      // A mesma conta em outra aba também pode estar desatualizada. Só avance a revisão após hidratar o snapshot ou salvar com sucesso.
 
       const storage=shared?.data?.storage;
       if(!storage||typeof storage!=='object')return;

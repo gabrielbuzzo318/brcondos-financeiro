@@ -635,6 +635,17 @@ export async function putSharedState(req, body = {}) {
     throw err;
   }
 
+  // Snapshot compartilhado: rejeita abas antigas em vez de sobrescrever dados fiscais.
+  const currentResponse=await supabaseFetch('/rest/v1/app_state?select=updated_at&state_key=eq.main&limit=1',token,{method:'GET',headers:{Accept:'application/json'}});
+  if(!currentResponse.ok){const err=new Error('Não foi possível verificar a revisão da base. Nada foi gravado.');err.status=503;throw err;}
+  const currentRows=await readJson(currentResponse);
+  const currentRow=Array.isArray(currentRows)?currentRows[0]:null;
+  const expected=String(body.baseRevision||'');
+  const actual=String(currentRow?.updated_at||'');
+  if(currentRow&&(!expected||expected!==actual)){
+    const err=new Error('Outra sessão atualizou a base. Recarregue os dados antes de salvar; nenhuma alteração foi transmitida.');err.status=409;throw err;
+  }
+
   const preservedDeletedBoletoKeys=await currentDeletedBoletoKeys(token);
   repairFinancialState(data);
   normalizeOctoberCashFlow(data);
@@ -644,16 +655,14 @@ export async function putSharedState(req, body = {}) {
   repairBillingState(data);
   await preserveDecemberImportedBills(data,token);
 
-  const res = await supabaseFetch('/rest/v1/app_state?on_conflict=state_key', token, {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-    body: JSON.stringify({
-      state_key: 'main',
-      data,
-      updated_at: new Date().toISOString(),
-      updated_by: user.id
-    })
-  });
+  const payload={
+    state_key:'main',data,updated_at:new Date().toISOString(),updated_by:user.id
+  };
+  const res=currentRow
+    ? await supabaseFetch('/rest/v1/app_state?state_key=eq.main&updated_at=eq.'+encodeURIComponent(actual),token,{
+      method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify(payload)})
+    : await supabaseFetch('/rest/v1/app_state?on_conflict=state_key',token,{
+      method:'POST',headers:{Prefer:'resolution=ignore-duplicates,return=representation'},body:JSON.stringify(payload)});
   const rows = await readJson(res);
   if (!res.ok) {
     const err = new Error(rows?.message || 'Não foi possível salvar a base compartilhada.');
@@ -661,5 +670,6 @@ export async function putSharedState(req, body = {}) {
     throw err;
   }
   const row = Array.isArray(rows) ? rows[0] : rows;
-  return { ok: true, exists: true, ...(row || {}) };
+  if(!row?.updated_at){const err=new Error('A base mudou enquanto esta gravação era preparada. Nada foi sobrescrito; atualize a tela.');err.status=409;throw err;}
+  return { ok: true, exists: true, ...row };
 }
