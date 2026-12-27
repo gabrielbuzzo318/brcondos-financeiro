@@ -37,7 +37,7 @@ function renderReceipts(){
       <div><h2>Recibos</h2><span>Recibos de prestação de serviço para clientes configurados como Recibo</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn primary" onclick="openNewReceipt()">+ Recibo</button>
-        <button class="btn" onclick="syncBillingFromBoletos()">↻ Sincronizar faturamento</button>
+        <button class="btn" onclick="syncReceiptsOnly()">↻ Sincronizar recibos</button>
         <button class="btn" onclick="openReportModal('receipts')">▤ Relatório</button>
         <button class="btn green" onclick="generateAllReceipts()">⚡ Gerar todos</button>
       </div>

@@ -2,7 +2,15 @@
   function num(v){const n=Number(v||0);return Number.isFinite(n)?n:0;}
   function isLockedNf(x){return !!(x?.nationalKey||x?.nationalIdDps||x?.nfseNumber||x?.gissOrigin||x?.gissProtocol||x?.gissInternalId||String(x?.status||'rascunho')!=='rascunho');}
   function isDecemberAdm(b){return /^2027-01-\d{2}$/.test(String(b?.due||''))&&!!b?.billingBreakdown&&String(b?.section||'').toUpperCase()!=='CONTABIL'&&(/^FATURAMENTO\s+ADM\b/i.test(String(b?.description||''))||String(b?.section||'').toUpperCase()==='ADM');}
-  function isLockedReceipt(x){return String(x?.status||'')==='gerado';}
+  function isLockedReceipt(x){return ['gerado','gerado_recibo'].includes(String(x?.status||''));}
+  function receiptCompetenceForBoleto(b){
+    const m=String(b?.due||'').match(/^(\d{4})-(\d{2})-\d{2}$/);
+    if(b?.billingBreakdown&&m&&Number(m[2])>=1&&Number(m[2])<=12&&m[0]>='2027-01-01'&&['ADM','CONTABIL'].includes(String(b.section||'').toUpperCase())){
+      const date=new Date(Date.UTC(Number(m[1]),Number(m[2])-2,1));
+      return date.toISOString().slice(0,7);
+    }
+    return String(b?.competence||'');
+  }
 
   function detailSegment(details,kind){
     const raw=String(details||'').trim();
@@ -45,6 +53,48 @@
     const d=b?.billingBreakdown||{};
     return num(d.dbe)+num(d.moduloCobranca)+num(d.moduloManutencao)+num(d.assembleiaExtra)+num(d.rpa)+num(d.livros)+num(d.dp);
   }
+
+  async function syncReceiptsOnly(){
+    const comp=document.getElementById('receipt_comp_filter')?.value||'2026-12';
+    if(!/^\d{4}-\d{2}$/.test(comp))return alert('Selecione a competência dos recibos.');
+    let created=0,updated=0,locked=0,skipped=0;
+    const before=JSON.stringify(receipts);
+    const source=boletos.filter(b=>b.billingBreakdown&&['ADM','CONTABIL'].includes(String(b.section||'').toUpperCase())&&receiptCompetenceForBoleto(b)===comp);
+    for(const b of source){
+      const d=b.billingBreakdown;
+      const isCont=String(b.section||'').toUpperCase()==='CONTABIL';
+      let value=isCont?num(d.honorarioCont):extrasTotal(b);
+      let lines=isCont?['Honorário Cont - '+money(value)]:receiptLinesFromBreakdown(b);
+      // Os recibos de 10/2026 com valores integrais foram conferidos manualmente.
+      if(comp==='2026-10'&&['1792857357827029','1792857357827033','1792857357827039','1792857357827038'].includes(String(b.id))){skipped++;continue;}
+      const matches=receipts.filter(x=>String(x.sourceBoletoId)===String(b.id));
+      if(matches.length>1){skipped++;continue;}
+      const existing=matches[0];
+      if(existing&&isLockedReceipt(existing)){locked++;continue;}
+      if(value<=0){if(existing)skipped++;continue;}
+      const c=clients.find(x=>String(x.id)===String(b.clientId))||findClientByLooseName(b.client);
+      const issueDate=receiptDefaultIssueDate(comp,b.due||'');
+      if(existing){
+        const fields={competence:comp,dueDate:b.due||issueDate,issueDate};
+        // Preserve valores, descrições, número e demais ajustes manuais dos recibos existentes.
+        if(Object.entries(fields).some(([k,v])=>existing[k]!==v)){Object.assign(existing,fields);updated++;}
+      }else{
+        receipts.push(normalizeReceipt({id:Date.now()+Math.floor(Math.random()*100000),sourceBoletoId:b.id,clientId:c?.id||Number(b.clientId||0),client:c?.name||b.client,competence:comp,issueDate,dueDate:b.due||issueDate,value,description:lines.join('\n'),details:isCont?'':String(d.detalhes||''),receiptNumber:nextReceiptNumber(comp.slice(0,4)),status:'pendente',billingSplitType:isCont?'honorario_cont':'extras'}));
+        created++;
+      }
+    }
+    try{
+      if(before!==JSON.stringify(receipts)){
+        saveData('receipts',receipts);
+        if(typeof window.brcondosFlushSharedState==='function')await window.brcondosFlushSharedState();
+      }
+      renderAll();
+      const filter=document.getElementById('receipt_comp_filter');
+      if(filter){filter.value=comp;window.filterReceiptsTable?.();}
+      alert('Recibos — '+comp.slice(5)+'/'+comp.slice(0,4)+'\n\nCriados: '+created+'\nAtualizados: '+updated+'\nGerados preservados: '+locked+'\nPara revisão: '+skipped+'\nNFS-e não alteradas.');
+    }catch(e){alert('Não foi possível confirmar a sincronização. Atualize a página antes de tentar novamente. '+(e.message||''));}
+  }
+  window.syncReceiptsOnly=syncReceiptsOnly;
 
   function syncSplitBilling(onlyDecember=false){
     onlyDecember=onlyDecember===true;
@@ -100,6 +150,7 @@
       }
 
       const isCont=String(b.section||'').toUpperCase()==='CONTABIL' && num(b.billingBreakdown.honorarioCont)>0;
+      const receiptComp=receiptCompetenceForBoleto(b);
       const honorario=num(b.billingBreakdown.honorarioAdm)+num(b.billingBreakdown.fopag)+num(b.billingBreakdown.spedEfd)+num(b.billingBreakdown.eSocial);
       const honorarioCont=num(b.billingBreakdown.honorarioCont);
       let receiptValue=isCont?honorarioCont:extrasTotal(b);
@@ -127,7 +178,7 @@
           else{nfse=nfse.filter(x=>x.id!==nfExisting.id);nfUpdated++;}
         }
         if(receiptValue>0){
-          const issueDate=receiptDefaultIssueDate(b.competence,b.due||'');
+          const issueDate=receiptDefaultIssueDate(receiptComp,b.due||'');
           const receiptDescription=receiptLines.join('\n');
           if(recExisting){
             if(isLockedReceipt(recExisting)){
@@ -135,7 +186,8 @@
             }else{
               recExisting.clientId=c?.id||Number(b.clientId||0);
               recExisting.client=c?.name||b.client;
-              recExisting.competence=b.competence;
+              recExisting.competence=receiptComp;
+              recExisting.dueDate=b.due||issueDate;
               recExisting.issueDate=issueDate;
               recExisting.value=receiptValue;
               recExisting.description=receiptDescription;
@@ -144,11 +196,11 @@
               recUpdated++;
             }
           }else{
-            const year=String(b.competence||issueDate).slice(0,4);
+            const year=String(receiptComp||issueDate).slice(0,4);
             receipts.push(normalizeReceipt({
               id:Date.now()+i+7000+Math.floor(Math.random()*100),
               sourceBoletoId:b.id,clientId:c?.id||Number(b.clientId||0),client:c?.name||b.client,
-              competence:b.competence,issueDate,value:receiptValue,
+              competence:receiptComp,issueDate,dueDate:b.due||issueDate,value:receiptValue,
               description:receiptDescription,details:'',
               receiptNumber:nextReceiptNumber(year),status:'pendente',billingSplitType:'honorario_cont'
             }));
@@ -198,7 +250,7 @@
       if(onlyDecember)return;
       // Recibo = TODOS OS DEMAIS CAMPOS.
       if(receiptValue>0){
-        const issueDate=receiptDefaultIssueDate(b.competence,b.due||'');
+        const issueDate=receiptDefaultIssueDate(receiptComp,b.due||'');
         const receiptDescription=receiptLines.join('\n');
         if(recExisting){
           if(isLockedReceipt(recExisting)){
@@ -206,7 +258,8 @@
           }else{
             recExisting.clientId=c?.id||Number(b.clientId||0);
             recExisting.client=c?.name||b.client;
-            recExisting.competence=b.competence;
+            recExisting.competence=receiptComp;
+            recExisting.dueDate=b.due||issueDate;
             recExisting.issueDate=issueDate;
             recExisting.value=receiptValue;
             recExisting.description=receiptDescription;
@@ -215,11 +268,11 @@
             recUpdated++;
           }
         }else{
-          const year=String(b.competence||issueDate).slice(0,4);
+          const year=String(receiptComp||issueDate).slice(0,4);
           receipts.push(normalizeReceipt({
             id:Date.now()+i+5000+Math.floor(Math.random()*100),
             sourceBoletoId:b.id,clientId:c?.id||Number(b.clientId||0),client:c?.name||b.client,
-            competence:b.competence,issueDate,value:receiptValue,
+            competence:receiptComp,issueDate,dueDate:b.due||issueDate,value:receiptValue,
             description:receiptDescription,details:String(b.billingBreakdown.detalhes||''),
             receiptNumber:nextReceiptNumber(year),status:'pendente',billingSplitType:'extras'
           }));
