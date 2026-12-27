@@ -297,7 +297,7 @@
 
       saveData('boletos',boletos);
       renderAll();
-      alert(`IMPORTAÇÃO CONCLUÍDA ✅\n\nCompetência na planilha: ${pad2(selected.month)}/${selected.year}\nVencimento: ${pad2(dueMonth.month)}/${dueMonth.year}\nBoletos criados: ${added}\nDuplicados ignorados: ${dups}\nSem vencimento: ${noDue}\n\nValor: coluna TOTAL.\nObservações: somente os campos que possuem valor.`);
+      alert(`IMPORTAÇÃO CONCLUÍDA ✅\n\nCompetência na planilha: ${pad2(selected.month)}/${selected.year}\nVencimento: ${pad2(dueMonth.month)}/${dueMonth.year}\nBoletos criados: ${added}\nDuplicados ignorados: ${dups}\nSem vencimento: ${noDue}\n\nValor: coluna TOTAL.\nInstruções do boleto ADM: somente FATURAMENTO ADM - MM/AAAA (mês anterior ao vencimento).`);
     }catch(e){
       alert(`Não consegui importar a planilha:\n${e?.message||e}`);
     }finally{
@@ -331,7 +331,7 @@
     if(oldInput)oldInput.accept='.pdf,application/pdf';
     const notice=view.querySelector('.notice');
     if(notice){
-      notice.innerHTML='<b>Regra do faturamento:</b> importe o PDF mensal ou a planilha em Excel. O sistema usa <b>TOTAL</b> como valor do boleto. No quadro ADM, a NFS-e soma HNO ADM COND, FOPAG, SPED-EFD e E-SOCIAL; LIVROS e DP entram no recibo. A observação usa Honorário Adm, Módulo cobrança, Módulo manutenção, Assemb. Extra e RPA somente quando houver valor. No quadro <b>Honorários Contábeis - Associações</b>, a descrição fica <b>Faturamento CONT</b> e os detalhes mostram apenas <b>Honorário Cont</b>. O vencimento continua no mês seguinte à competência.';
+      notice.innerHTML='<b>Regra do faturamento:</b> importe o PDF mensal ou a planilha em Excel. O sistema usa <b>TOTAL</b> como valor do boleto. No quadro ADM, a NFS-e soma HNO ADM COND, FOPAG, SPED-EFD e E-SOCIAL; LIVROS e DP entram no recibo. Os detalhes de Honorário Adm, módulos, assembleia e RPA permanecem no controle interno; nas instruções do boleto ADM sai somente FATURAMENTO ADM - MM/AAAA, referente ao mês anterior ao vencimento. No quadro <b>Honorários Contábeis - Associações</b>, a descrição fica <b>Faturamento CONT</b> e os detalhes mostram apenas <b>Honorário Cont</b>. O vencimento continua no mês seguinte à competência.';
     }
     const ths=[...view.querySelectorAll('thead th')];
     const detailsTh=ths.find(th=>/^Detalhes$/i.test((th.textContent||'').trim()));

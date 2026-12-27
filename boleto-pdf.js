@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import bwipjs from 'bwip-js';
+import { faturamentoAdmInstrucao } from './boleto-instrucoes.js';
 
 const txt=v=>String(v??'').trim();
 const digits=v=>txt(v).replace(/\D/g,'');
@@ -69,6 +70,8 @@ function pagadorLinhas(i){
   const l3=txt(i.enderecoPagador); return [l1,l2,l3].filter(Boolean);
 }
 function instrucao(i){
+  const adm=faturamentoAdmInstrucao(i);
+  if(adm!==null)return adm;
   const a=[]; if(txt(i.descricao))a.push(txt(i.descricao).toUpperCase()); if(txt(i.detalhes))a.push(txt(i.detalhes).toUpperCase()); return a.length?a.join('\n'):'COBRANÇA BRCONDOS';
 }
 

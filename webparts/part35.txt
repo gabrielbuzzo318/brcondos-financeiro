@@ -77,8 +77,9 @@ function printBoleto(id){
     return;
   }
 
+  const adm=faturamentoAdmInstrucao(b);
   const w=window.open('','_blank','width=800,height=700');
-  w.document.write(`<html><head><meta charset="UTF-8"><title>${esc(b.docNumber)}</title><style>body{font-family:Arial;padding:40px;color:#26343c}.box{border:1px solid #ddd;padding:25px}.warn{background:#fff4df;padding:12px;margin:15px 0}.big{font-size:28px;font-weight:bold}.details{background:#f6f8fa;padding:12px;border-radius:6px;white-space:pre-wrap}</style></head><body><div class="box"><h2>BRCONDOS - Financeiro Sjrp</h2><p><b>Referência:</b> ${esc(b.docNumber)}</p><p><b>Cliente:</b> ${esc(b.client)}</p><p><b>Vencimento:</b> ${b.due?formatDate(b.due):'SEM VENCIMENTO DEFINIDO'}</p><p class="big">${money(b.value)}</p><p><b>Descrição:</b> ${esc(b.description||'-')}</p><p><b>Detalhes:</b></p><div class="details">${esc(b.details||'-')}</div><div class="warn">PRÉVIA LOCAL: este boleto ainda não foi registrado no Sicredi.</div></div></body></html>`);
+  w.document.write(`<html><head><meta charset="UTF-8"><title>${esc(b.docNumber)}</title><style>body{font-family:Arial;padding:40px;color:#26343c}.box{border:1px solid #ddd;padding:25px}.warn{background:#fff4df;padding:12px;margin:15px 0}.big{font-size:28px;font-weight:bold}.details{background:#f6f8fa;padding:12px;border-radius:6px;white-space:pre-wrap}</style></head><body><div class="box"><h2>BRCONDOS - Financeiro Sjrp</h2><p><b>Referência:</b> ${esc(b.docNumber)}</p><p><b>Cliente:</b> ${esc(b.client)}</p><p><b>Vencimento:</b> ${b.due?formatDate(b.due):'SEM VENCIMENTO DEFINIDO'}</p><p class="big">${money(b.value)}</p><p><b>Descrição:</b> ${esc(adm??(b.description||'-'))}</p>${adm===null?`<p><b>Detalhes:</b></p><div class="details">${esc(b.details||'-')}</div>`:''}<div class="warn">PRÉVIA LOCAL: este boleto ainda não foi registrado no Sicredi.</div></div></body></html>`);
   w.document.close();
   setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} },300);
 }

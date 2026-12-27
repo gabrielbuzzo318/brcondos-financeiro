@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { faturamentoAdmInstrucao } from './boleto-instrucoes.js';
 
 const root = process.cwd();
 const partsDir = path.join(root, 'webparts');
@@ -28,6 +29,11 @@ for (const patchName of frontendPatches) {
   if (marker < 0) throw new Error(`Não encontrei </script> para aplicar ${patchName}.`);
   html = `${html.slice(0, marker)}\n${patch}\n${html.slice(marker)}`;
 }
+
+// A prévia local usa a mesma regra das instruções do PDF e do Sicredi.
+const boletoScriptEnd=html.lastIndexOf('</script>');
+if(boletoScriptEnd<0)throw new Error('Script do boleto não encontrado.');
+html=html.slice(0,boletoScriptEnd)+'\n'+faturamentoAdmInstrucao.toString()+'\n'+html.slice(boletoScriptEnd);
 
 fs.writeFileSync(output, html, 'utf8');
 

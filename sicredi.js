@@ -1,3 +1,5 @@
+import { faturamentoAdmInstrucao } from './boleto-instrucoes.js';
+
 const text=(name,fallback='')=>String(process.env[name]??fallback).trim();
 const digits=v=>String(v??'').replace(/\D/g,'');
 
@@ -158,7 +160,9 @@ function buildBoletoBody(input){
   // Observacoes do boleto: o frontend envia as linhas em `detalhes`.
   // A API Sicredi aceita ate 5 informativos e 4 mensagens. Quebramos em blocos
   // curtos para preservar inclusive listas grandes de codigos de RPA.
-  const rawNotes=Array.isArray(input?.informativos)
+  const adm=faturamentoAdmInstrucao(input);
+  if(adm==='FATURAMENTO ADM')throw sicrediError('Data de vencimento inválida para faturamento ADM.',400);
+  const rawNotes=adm!==null?[adm]:Array.isArray(input?.informativos)
     ? input.informativos.map(x=>String(x||'').trim()).filter(Boolean)
     : String(input?.detalhes||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   const noteChunks=[];
