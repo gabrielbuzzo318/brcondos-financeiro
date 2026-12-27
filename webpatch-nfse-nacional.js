@@ -38,7 +38,7 @@
       headers:payload?{'Content-Type':'application/json'}:{},
       ...(payload?{body:JSON.stringify(payload)}:{})});
     const d=await r.json().catch(()=>({}));
-    if(!r.ok){const e=new Error(errText(d)+(d.details?'\n'+JSON.stringify(d.details):''));e.status=r.status;throw e;}
+    if(!r.ok){const e=new Error(errText(d)+(d.details?'\n'+JSON.stringify(d.details):''));e.status=r.status;e.details=d.details;throw e;}
     return d;
   }
   async function readiness(){
@@ -77,7 +77,9 @@
       return {ok:row.status==='emitida_nfse',ambiguous:row.status==='enviando_nfse'};
     }catch(e){
       if(e.status===401){row.status='rascunho';row.lastError='Confirme novamente sua senha antes da emissão.';}
-      else{row.status='enviando_nfse';row.lastError='REVISAR ANTES DE REENVIAR: '+e.message;}
+      else if(e.details?.preflightOnly===true&&e.details.idDps===row.nationalIdDps){
+        row.status='erro_nfse';row.lastError='Nenhum envio realizado: '+e.message;
+      }else{row.status='enviando_nfse';row.lastError='REVISAR ANTES DE REENVIAR: '+e.message;}
       saveData('nfse',nfse);
       return {ok:false,ambiguous:e.status!==401};
     }
@@ -107,6 +109,7 @@
         'SEFIN produção 1.01: '+describe(t.sefinProbes?.producaoV1)+'\n'+
         'SEFIN produção 1.02: '+describe(t.sefinProbes?.producaoV2)+'\n'+
         'ADN (parâmetros municipais): '+describe(t.parametros)+'\n'+
+        'Consulta DPS: '+(t.dpsProbe?.valid?'OK (HTTP '+t.dpsProbe.httpStatus+')':t.dpsProbe?.error||'não realizada')+'\n'+
         'Emissão: '+(h.ready?'habilitada':'BLOQUEADA até homologação')+
         (pending.length?'\n\nParâmetros pendentes:\n'+pending.join('\n'):'\nParâmetros fiscais básicos: preenchidos')+
         (t.error?'\n\nErro do teste: '+t.error:'')+
@@ -190,7 +193,19 @@
       if(!row.nationalKey&&!row.nationalIdDps)return alert('Sem identificador nacional.');
       const d=row.nationalKey?await api('/nfse/'+encodeURIComponent(row.nationalKey)):
         await api('/dps/'+encodeURIComponent(row.nationalIdDps));
-      if(d.found===false)return alert('DPS não encontrada no Portal Nacional.');
+      if(d.found===false){
+        // Só destravar a falha E2400 anterior à transmissão, mantendo a identidade original.
+        const oldPreflightError=/Falha ao consultar a DPS nacional/i.test(row.lastError||'')&&/E2400/.test(row.lastError||'');
+        const sameId=d.idDps==='DPS'+String(row.nationalIdDps||'').replace(/^DPS/,'');
+        if(d.httpStatus===404&&sameId&&row.status==='enviando_nfse'&&!row.nationalKey&&!row.nfseNumber&&oldPreflightError){
+          if(confirm('DPS não encontrada na SEFIN Nacional. A falha anterior ocorreu na consulta, antes da transmissão.\n\nVoltar a rascunho para permitir uma nova tentativa com a mesma DPS?')){
+            row.status='rascunho';row.lastError='';saveData('nfse',nfse);renderAll();
+            alert('DPS restaurada para rascunho. Você pode selecionar Emitir NF novamente.');
+          }
+          return;
+        }
+        return alert('DPS não encontrada no Portal Nacional. Se houver envio sem confirmação, confira o documento antes de reenviar.');
+      }
       const key=d.chaveAcesso||row.nationalKey;
       if(!key)return alert('Chave de acesso não retornada. Não reenviar sem verificar no portal.');
       const full=d.xml?d:await api('/nfse/'+encodeURIComponent(key));

@@ -173,10 +173,18 @@ export async function testNationalConnection(){
  });
  const sefinProbes={producaoV1:results[0],producaoV2:results[1],producaoAnonima:results[2],restrita:results[3],restritaAnonima:results[4]};
  const sefin=status.environment==='producao'?results[1]:results[3];
+ // Confere o formato e a resposta do endpoint de DPS sem enviar uma nota.
+ let dpsProbe;
+ try{
+  const lookup=await consultNationalDps(dpsIdentity(settings(),String(Date.now())));
+  dpsProbe={valid:true,httpStatus:lookup.httpStatus,found:lookup.found,codigo:lookup.codigo||null};
+ }catch(e){
+  dpsProbe={valid:false,error:String(e?.message||e),codigo:e?.details?.erro?.codigo||e?.details?.erros?.[0]?.codigo||null};
+ }
  return {provider:'Sefin Nacional',environment:status.environment,configured:status.configured,
   enabled:status.enabled,missing:status.missing,connected:sefin.connected,reachable:sefin.reachable,
   httpStatus:sefin.httpStatus||0,testOnly:true,transmitted:false,
-  sefin,parametros:results[5],sefinProbes,adnEventos:results[6]||null,
+  sefin,parametros:results[5],sefinProbes,adnEventos:results[6]||null,dpsProbe,
   message:'Diagnóstico apenas leitura: nenhuma DPS enviada.'};
 }
 function localTime(){
@@ -263,11 +271,15 @@ function expandXml(base64){
  catch{fail('XML retornado não pôde ser descompactado.',502);}
 }
 export async function consultNationalDps(id){
- if(!/^DPS[A-Za-z0-9]{30,60}$/.test(trim(id)))fail('Identificador de DPS inválido.');
- const res=await http('GET','/dps/'+encodeURIComponent(id));
- if(res.status===404)return {found:false,idDps:id};
+ // O atributo XML infDPS/@Id leva o prefixo DPS, mas o endpoint exige 42 algarismos.
+ const match=/^(?:DPS)?(\d{42})$/.exec(trim(id));
+ if(!match)fail('Identificador de DPS inválido: devem ser 42 algarismos.');
+ const numeric=match[1],canonical='DPS'+numeric;
+ const res=await http('GET','/dps/'+encodeURIComponent(numeric));
+ const codigo=res.data?.erro?.codigo||res.data?.erros?.[0]?.codigo||null;
+ if(res.status===404)return {found:false,idDps:canonical,httpStatus:404,codigo};
  if(res.status<200||res.status>=300)fail('Falha ao consultar a DPS nacional (HTTP '+res.status+').',502,res.data);
- return {found:true,idDps:id,...res.data};
+ return {...res.data,found:true,idDps:canonical,httpStatus:res.status};
 }
 export async function consultNationalNfse(chave){
  if(!/^\d{50}$/.test(digits(chave)))fail('Chave de acesso da NFS-e inválida.');
@@ -287,7 +299,9 @@ export async function emitNational(payload){
  emissionsInFlight.add(preview.idDps);
  try{
  // Consulta obrigatória da DPS antes de transmitir; retornos inconclusivos não são reenviados.
- const prior=await consultNationalDps(preview.idDps);
+ let prior;
+ try{prior=await consultNationalDps(preview.idDps);}
+ catch(e){fail('A consulta prévia da DPS falhou antes da transmissão. Nenhuma DPS foi enviada.',502,{idDps:preview.idDps,preflightOnly:true,causa:e?.message,retorno:e?.details||null});}
  if(prior.found){
   return {sucesso:false,precisaConferir:true,jaExistente:true,idDps:preview.idDps,
     chaveAcesso:prior.chaveAcesso||'',mensagem:'DPS já cadastrada no Portal Nacional. Consulte a nota antes de qualquer reenvio.'};
@@ -302,7 +316,7 @@ export async function emitNational(payload){
  const data=res.data||{};
  if(res.status<200||res.status>=300){
   return {sucesso:false,provider:'Sefin Nacional',httpStatus:res.status,idDps:preview.idDps,
-    erros:(data.erros||[]).map(e=>({codigo:e.codigo||e.Codigo||e.code, mensagem:e.mensagem||e.Mensagem||e.descricao||e.Descricao||e.message, correcao:e.correcao||e.Correcao||e.complemento||e.Complemento})),mensagem:data.mensagem||data.message||'DPS rejeitada.',response:data};
+    erros:(Array.isArray(data.erros)?data.erros:(data.erro?[data.erro]:[])).map(e=>({codigo:e.codigo||e.Codigo||e.code, mensagem:e.mensagem||e.Mensagem||e.descricao||e.Descricao||e.message, correcao:e.correcao||e.Correcao||e.complemento||e.Complemento})),mensagem:data.mensagem||data.message||'DPS rejeitada.',response:data};
  }
  if(!data.chaveAcesso&&!data.nfseXmlGZipB64){
   return {sucesso:false,precisaConferir:true,idDps:preview.idDps,
