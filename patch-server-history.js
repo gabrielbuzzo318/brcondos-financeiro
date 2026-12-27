@@ -8,7 +8,7 @@ if (!src.includes("app.set('etag', false);")) {
   if (!src.includes(jsonLine)) throw new Error('PATCH HISTORY: ponto do Express não encontrado.');
   src = src.replace(
     jsonLine,
-    `${jsonLine}\napp.set('etag', false);\napp.use('/api', (_req, res, next) => {\n  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');\n  res.set('Pragma', 'no-cache');\n  res.set('Expires', '0');\n  next();\n});`
+    `const defaultJson = express.json({ limit: '4mb' });\napp.use((req,res,next)=>req.method==='PUT'&&req.path==='/api/state'?next():defaultJson(req,res,next));\napp.set('etag', false);\napp.use('/api', (_req, res, next) => {\n  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');\n  res.set('Pragma', 'no-cache');\n  res.set('Expires', '0');\n  next();\n});`
   );
 }
 
@@ -21,7 +21,7 @@ if (!src.includes("from './state-server.js';")) {
 const authRoute = "app.post('/api/auth/first-access-complete', requireAuth, route((req, res) => markFirstAccessDone(req, res)));";
 if (!src.includes("app.use('/api/state', requireAuth);")) {
   if (!src.includes(authRoute)) throw new Error('PATCH STATE: rota de autenticação não encontrada.');
-  src = src.replace(authRoute, `${authRoute}\n\n// Estado central compartilhado por todos os logins.\napp.use('/api/state', requireAuth);\napp.get('/api/state', route(req => getSharedState(req)));\napp.put('/api/state', requireWriteAccess, route(req => putSharedState(req, req.body)));`);
+  src = src.replace(authRoute, `${authRoute}\n\n// Estado central compartilhado por todos os logins.\napp.use('/api/state', requireAuth);\napp.get('/api/state', route(req => getSharedState(req)));\napp.put('/api/state', requireWriteAccess, (req,res,next)=>express.json({limit:'16mb'})(req,res,err=>err?res.status(err.status||400).json({error:err.type==='entity.too.large'?'Base compartilhada excede 16 MB. Nenhum dado foi gravado.':'Falha ao ler a base compartilhada.'}):next()), route(req => putSharedState(req, req.body)));`);
 }
 
 const oldRoute = `app.get('/api/nfse/consultar-rps-historico', route(req => consultarNfsePorRpsEndpointGiss({

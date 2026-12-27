@@ -112,7 +112,7 @@
           body:JSON.stringify({data:{version:1,storage}})
         });
         const d=await r.json().catch(()=>({}));
-        if(!r.ok)throw new Error(d.error||'Não foi possível salvar a base compartilhada.');
+        if(!r.ok)throw new Error(d.error||('Não foi possível salvar a base compartilhada (HTTP '+r.status+').'));
         if(d.updated_at)sessionStorage.setItem(SHARED_REV,String(d.updated_at));
         pendingSharedState=null;
         removeSharedUpdateNotice();
@@ -215,6 +215,8 @@
     try{
       const u=new URL(typeof input==='string'?input:input.url,location.href);
       if(!setupMode&&u.origin===location.origin&&u.pathname.startsWith('/api/')&&res.status===401&&!u.pathname.startsWith('/api/auth/')){
+        const detail=await res.clone().json().catch(()=>({}));
+        if(detail.code==='NFSE_REAUTH_REQUIRED')return res;
         setTimeout(goLogin,0);
       }
     }catch(_){ }

@@ -62,11 +62,24 @@
     if(reason)throw new Error(reason);
     return nationalPayload(row);
   }
+  async function persistNational(){
+    saveData('nfse',nfse);
+    if(typeof window.brcondosFlushSharedState!=='function')throw new Error('Sincronização fiscal indisponível.');
+    const result=await window.brcondosFlushSharedState();
+    if(!result?.ok||!result.updated_at)throw new Error('A base compartilhada não confirmou a gravação.');
+  }
   async function emit(row){
     const input=guard(row);
-    const preview=await api('/preview','POST',input);
+    let preview;
+    try{preview=await api('/preview','POST',input);}catch(e){
+      return {ok:false,ambiguous:false,halt:true,message:'Prévia rejeitada: '+e.message};
+    }
     row.nationalIdDps=preview.idDps;row.status='enviando_nfse';row.lastError='';
-    saveData('nfse',nfse);
+    try{await persistNational();}catch(e){
+      row.lastError='DPS NÃO transmitida: falha ao gravar a base. Consulte antes de retomar. '+e.message;
+      return {ok:false,ambiguous:true,halt:true,message:row.lastError};
+    }
+    let halt=false;
     try{
       const d=await api('/emitir','POST',input);
       row.nationalIdDps=d.idDps||row.nationalIdDps;
@@ -80,17 +93,63 @@
       }else{
         row.status='erro_nfse';row.lastError=errText(d);
       }
-      saveData('nfse',nfse);
-      return {ok:row.status==='emitida_nfse',ambiguous:row.status==='enviando_nfse'};
     }catch(e){
-      if(e.status===401){row.status='rascunho';row.lastError='Confirme novamente sua senha antes da emissão.';}
+      if(e.status===401){row.status='rascunho';row.lastError='Confirme novamente sua senha antes da emissão.';halt=true;}
       else if(e.details?.preflightOnly===true&&e.details.idDps===row.nationalIdDps){
-        row.status='erro_nfse';row.lastError='Nenhum envio realizado: '+e.message;
+        row.status='erro_nfse';row.lastError='Nenhum envio realizado: '+e.message;halt=true;
       }else{row.status='enviando_nfse';row.lastError='REVISAR ANTES DE REENVIAR: '+e.message;}
-      saveData('nfse',nfse);
-      return {ok:false,ambiguous:e.status!==401};
     }
+    try{await persistNational();}catch(e){
+      // A situação fiscal local não é apagada. Suspender lote para não perder chaves nem reenviar.
+      return {ok:false,ambiguous:true,halt:true,message:'Falha ao gravar retorno fiscal da DPS '+row.rpsNumber+'. Consulte antes de retomar. '+e.message};
+    }
+    return {ok:row.status==='emitida_nfse',ambiguous:row.status==='enviando_nfse',halt,message:row.lastError};
   }
+  // Consulta exclusivamente GET de cada identidade nacional. Prévia não transmite DPS.
+  window.reconcileNationalPending=async function(){
+    const candidates=(nfse||[]).filter(x=>isDecember(x)&&!legacy(x)&&!locked.has(x.status));
+    if(!candidates.length)return alert('Não há pendências nacionais em dezembro.');
+    openModal('Consultar pendências nacionais',
+      '<div class="notice">Consulta sem emissão de novas notas. Nenhuma DPS será transmitida.</div>'+
+      '<div id="nac-reconcile-progress">Consultando...</div><pre id="nac-reconcile-log" style="white-space:pre-wrap;max-height:45vh;overflow:auto"></pre>');
+    let found=0,absent=0,unknown=0,done=0;const messages=[];
+    const byTag=(node,name)=>node?.getElementsByTagNameNS('*',name)?.[0];
+    const val=(node,name)=>String(byTag(node,name)?.textContent||'').trim();
+    for(const row of candidates){
+      try{
+        const input=nationalPayload(row);
+        const id=row.nationalIdDps||(await api('/preview','POST',input)).idDps;
+        const prior=await api('/dps/'+encodeURIComponent(id));
+        if(prior.found===false&&prior.httpStatus===404&&prior.codigo==='E2404'){
+          absent++;messages.push('Não localizada — DPS '+row.rpsNumber+' '+row.client);
+        }else{
+          const key=keyOf(prior.chaveAcesso||row.nationalKey);
+          if(!validKey(key))throw new Error('Retorno sem chave nacional válida.');
+          const doc=await api('/nfse/'+encodeURIComponent(key));
+          if(!doc.xml||!doc.numero||keyOf(doc.chaveAcesso)!==key)throw new Error('XML/chave/número não confirmados.');
+          const parsed=new DOMParser().parseFromString(doc.xml,'application/xml');
+          const dps=byTag(parsed,'infDPS'),toma=byTag(dps,'toma');
+          const tomador=val(toma,'CNPJ')||val(toma,'CPF');
+          const client=clients.find(x=>String(x.id)===String(row.clientId))||findClientByLooseName(row.client);
+          const clientDoc=String(client?.doc||'').replace(/\D/g,'');
+          if(!dps||String(dps.getAttribute('Id')).replace(/^DPS/,'')!==String(id).replace(/^DPS/,'')||
+             Number(val(dps,'nDPS'))!==Number(row.rpsNumber)||val(dps,'dCompet')!==input.competencia||
+             Number(val(dps,'vServ'))!==Number(row.value)||!clientDoc||tomador!==clientDoc){
+            throw new Error('DPS, competência, valor ou tomador divergente; revisão necessária.');
+          }
+          row.nationalIdDps=id;row.nationalKey=key;row.nationalXml=doc.xml;row.nfseNumber=String(doc.numero);row.status='emitida_nfse';row.lastError='';
+          await persistNational();found++;messages.push('Confirmada — NF '+row.nfseNumber+' '+row.client);
+        }
+      }catch(e){unknown++;messages.push('Verificar — DPS '+row.rpsNumber+' '+row.client+': '+String(e.message).slice(0,250));}
+      done++;
+      const p=document.getElementById('nac-reconcile-progress'),log=document.getElementById('nac-reconcile-log');
+      if(p)p.textContent=done+' de '+candidates.length+' • recuperadas '+found+' • não localizadas '+absent+' • revisar '+unknown;
+      if(log)log.textContent=messages.join('\n');
+    }
+    renderAll();
+    const p=document.getElementById('nac-reconcile-progress');if(p)p.textContent='Consulta concluída: '+found+' recuperadas, '+absent+' não localizadas, '+unknown+' a revisar.';
+    const log=document.getElementById('nac-reconcile-log');if(log)log.textContent=messages.join('\n');
+  };
   window.testNationalConnection=async function(){
     try{
       const h=await api('/health');
@@ -157,7 +216,7 @@
       if(!(await authorizeNationalEmission()))return;
       const result=await emit(row);renderAll();
       alert(result.ok?'NFS-e confirmada na Sefin Nacional.\nChave: '+row.nationalKey:
-        'Emissão não confirmada. NÃO reenviar sem consultar a DPS.\n'+row.lastError);
+        'Emissão não confirmada. NÃO reenviar sem consultar a DPS.\n'+(result.message||row.lastError));
     }catch(e){alert(e.message);}
   };
   window.emitAllNfse=async function(){
@@ -185,10 +244,10 @@
       const log=document.getElementById('nac-log');
       if(p)p.textContent=done+' de '+eligible.length+' • Confirmadas '+ok+' • Pendentes/falhas '+errors;
       if(b)b.style.width=Math.round(done/eligible.length*100)+'%';
-      if(log)log.textContent=(result.ok?'✓ ':'⚠ ')+row.client+' — DPS '+row.rpsNumber+' '+(row.lastError||'');
-      if(result.ambiguous)break;
+      if(log)log.textContent=(result.ok?'✓ ':'⚠ ')+row.client+' — DPS '+row.rpsNumber+' '+(result.message||row.lastError||'');
+      if(result.ambiguous||result.halt)break;
     }
-    saveData('nfse',nfse);renderAll();
+    renderAll();
     alert('Processamento nacional encerrado.\nConfirmadas: '+ok+
       '\nNão confirmadas: '+errors+'\nNão enviadas: '+(eligible.length-done)+
       '\n\nConfira pendências antes de retomar.');
@@ -218,7 +277,7 @@
       if(!full.xml||!full.chaveAcesso)return alert('Retorno inconclusivo: confira pelo portal.');
       row.nationalKey=full.chaveAcesso;row.nationalXml=full.xml;
       row.nfseNumber=full.numero||row.nfseNumber;row.status='emitida_nfse';row.lastError='';
-      saveData('nfse',nfse);renderAll();alert('NFS-e nacional localizada ✅\n'+row.nationalKey);
+      await persistNational();renderAll();alert('NFS-e nacional localizada ✅\n'+row.nationalKey);
     }catch(e){alert('Não foi possível consultar NFS-e:\n'+e.message);}
   };
   window.openNationalDanfse=function(id){
@@ -268,7 +327,7 @@
     const history=buttons.find(b=>/Atualizar Giss de todas/i.test(b.textContent||''));
     if(history)history.textContent='↻ Consultar histórico GISS';
     const bulk=buttons.find(b=>/Emitir todas/i.test(b.textContent||''));
-    if(bulk){bulk.textContent='⚡ Emitir todas • Nacional';bulk.onclick=()=>window.emitAllNfse();}
+    if(bulk){bulk.textContent='⚡ Emitir todas • Nacional';bulk.onclick=()=>window.emitAllNfse();if(!view.querySelector('.national-reconcile')){const btn=document.createElement('button');btn.className='btn national-reconcile';btn.textContent='↻ Consultar pendências nacionais';btn.onclick=()=>window.reconcileNationalPending();bulk.insertAdjacentElement('beforebegin',btn);}}
     [...view.querySelectorAll('tbody tr[data-id]')].forEach(tr=>{
       const row=rowForTr(tr),actions=tr.querySelector('td:last-child .actions');
       if(!row||!actions)return;
