@@ -13,7 +13,7 @@ const digits=(v)=>trim(v).replace(/\D/g,'');
 const env=(name,def='')=>trim(process.env[name]??def);
 const xml=(v)=>trim(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
 const tag=(name,value)=>trim(value)?'<'+name+'>'+xml(value)+'</'+name+'>':'';
-const urlBase=()=>env('NFSE_NACIONAL_ENV','homologacao')==='producao'?'https://sefin.nfse.gov.br/SefinNacional':'https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional';
+const urlBase=()=>env('NFSE_NACIONAL_ENV','homologacao')==='producao'?'https://sefin.nfse.gov.br/v2':'https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional';
 const docNamespace='http://www.sped.fazenda.gov.br/nfse';
 const dsNamespace='http://www.w3.org/2000/09/xmldsig#';
 const cryptoAlgo={
@@ -171,7 +171,7 @@ export async function testNationalConnection(){
   return out;
  });
  const sefinProbes={producaoV1:results[0],producaoV2:results[1],producaoAnonima:results[2],restrita:results[3],restritaAnonima:results[4]};
- const sefin=status.environment==='producao'?results[0]:results[3];
+ const sefin=status.environment==='producao'?results[1]:results[3];
  return {provider:'Sefin Nacional',environment:status.environment,configured:status.configured,
   enabled:status.enabled,missing:status.missing,connected:sefin.connected,reachable:sefin.reachable,
   httpStatus:sefin.httpStatus||0,testOnly:true,transmitted:false,
@@ -212,20 +212,20 @@ function buildXml(payload,s){
  const id=dpsIdentity(s,nDPS);
  const reg='<regTrib>'+tag('opSimpNac',s.opSimpNac)+(s.opSimpNac==='3'?tag('regApTribSN',s.regApTribSN):'')+tag('regEspTrib',s.regEspTrib)+'</regTrib>';
  const prest='<prest>'+tag('CNPJ',s.cnpj)+tag('IM',s.im)+reg+'</prest>';
- const serv='<serv><locPrest>'+tag('cLocPrestacao',s.cLocEmi)+'</locPrest><cServ>'+tag('cTribNac',s.cTribNac)+tag('cTribMun',s.cTribMun)+tag('xDescServ',payload.discriminacao)+tag('cNBS',s.cNBS)+'</cServ></serv>';
+ const serv='<serv><locPrest>'+tag('cLocPrestacao',s.cLocEmi)+'</locPrest><cServ>'+tag('cTribNac',s.cTribNac)+tag('cTribMun',s.cTribMun)+tag('cNBS',s.cNBS)+tag('xDescServ',payload.discriminacao)+'</cServ></serv>';
  // Em 2026 a COMARC (ME/EPP, ISS no DAS) não precisa preencher IBSCBS.
  const omitIbs2026=s.opSimpNac==='3'&&competencia<'2027-01-01'&&env('NFSE_NACIONAL_IBSCBS_ENABLED','0')!=='1';
- const ibs=(!omitIbs2026&&s.cIndOp&&s.cst&&s.cClassTrib)?'<IBSCBS>'+tag('finNFSe',s.finNFSe)+tag('cIndOp',s.cIndOp)+tag('indDest',s.indDest)+
+ const ibs=(!omitIbs2026&&s.cIndOp&&s.cst&&s.cClassTrib)?'<IBSCBS>'+tag('cIndOp',s.cIndOp)+
  '<valores><trib><gIBSCBS>'+tag('CST',s.cst)+tag('cClassTrib',s.cClassTrib)+'</gIBSCBS></trib></valores></IBSCBS>':'';
  const pct=[env('NFSE_NACIONAL_PTOT_FED'),env('NFSE_NACIONAL_PTOT_EST'),env('NFSE_NACIONAL_PTOT_MUN')];
  const informed=pct.every(v=>v!==''&&Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=100);
  const totTrib=informed?'<pTotTrib>'+tag('pTotTribFed',Number(pct[0]).toFixed(2))+tag('pTotTribEst',Number(pct[1]).toFixed(2))+tag('pTotTribMun',Number(pct[2]).toFixed(2))+'</pTotTrib>':tag('indTotTrib',s.indTotTrib);
  const trib='<trib><tribMun>'+tag('tribISSQN',s.tribISSQN)+tag('tpRetISSQN',s.tpRetISSQN)+((s.tribISSQN==='1'&&aliquota>0&&!(s.opSimpNac==='3'&&s.regApTribSN==='1'))?tag('pAliq',aliquota.toFixed(2)):'')+'</tribMun><totTrib>'+totTrib+'</totTrib></trib>';
  const xmlText='<?xml version="1.0" encoding="UTF-8"?>'+
- '<DPS xmlns="'+docNamespace+'" versao="1.01"><infDPS Id="'+id+'">'+
+ '<DPS xmlns="'+docNamespace+'" versao="1.02"><infDPS Id="'+id+'">'+
  tag('tpAmb',s.environment==='producao'?'1':'2')+tag('dhEmi',now)+tag('verAplic','BRCONDOS-Financeiro-2.0')+
- tag('serie',s.serie)+tag('nDPS',nDPS)+tag('dCompet',competencia)+tag('tpEmit','1')+
- tag('cLocEmi',s.cLocEmi)+prest+tomadorXml(payload.tomador)+serv+
+ tag('serie',s.serie)+tag('nDPS',nDPS)+tag('dCompet',competencia)+tag('tpEmit','1')+tag('finNFSe','0')+
+ tag('cLocEmi',s.cLocEmi)+prest+tomadorXml(payload.tomador)+tag('indDest','0')+serv+
  '<valores><vServPrest>'+tag('vServ',valor.toFixed(2))+'</vServPrest>'+trib+'</valores>'+ibs+
  '</infDPS></DPS>';
  return {id,xmlText};
