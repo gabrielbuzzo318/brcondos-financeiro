@@ -178,6 +178,12 @@ export async function testNationalConnection(){
  try{
   const lookup=await consultNationalDps(dpsIdentity(settings(),String(Date.now())));
   dpsProbe={valid:true,httpStatus:lookup.httpStatus,found:lookup.found,codigo:lookup.codigo||null};
+  if(!lookup.found){
+   try{
+    const clock=nationalIssueTime(lookup);
+    dpsProbe.clock={valid:true,skewMs:clock.clockSkewMs,portal:lookup.dataHoraProcessamento,dhEmi:localTime(clock.issuedAt)};
+   }catch(e){dpsProbe.clock={valid:false,error:e.message};}
+  }
  }catch(e){
   dpsProbe={valid:false,error:String(e?.message||e),codigo:e?.details?.erro?.codigo||e?.details?.erros?.[0]?.codigo||null};
  }
@@ -187,10 +193,20 @@ export async function testNationalConnection(){
   sefin,parametros:results[5],sefinProbes,adnEventos:results[6]||null,dpsProbe,
   message:'Diagnóstico apenas leitura: nenhuma DPS enviada.'};
 }
-function localTime(){
- const d=new Date();
+function localTime(at=Date.now()){
+ const d=new Date(at);
  const p=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(d);
  return p.replace(' ','T')+'-03:00';
+}
+// Hora oficial retornada pela consulta da SEFIN. Nunca transmite com relógio futuro.
+function nationalIssueTime(lookup,localNow=Date.now()){
+ const reported=trim(lookup?.dataHoraProcessamento);
+ const remote=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(reported)?Date.parse(reported):NaN;
+ if(!Number.isFinite(remote)||Math.abs(localNow-remote)>300000)fail('Horário oficial da SEFIN indisponível ou divergente; aguarde e tente novamente.',502);
+ // Margem de dez segundos para pequenas divergências entre servidores da SEFIN.
+ const issuedAt=Math.min(remote,localNow)-10000;
+ if(localTime(issuedAt).slice(0,10)!==localTime(localNow).slice(0,10))fail('Aguarde alguns segundos após a virada do dia para emitir.',409);
+ return {issuedAt,clockSkewMs:localNow-remote};
 }
 function dpsIdentity(s,nDPS){
  return 'DPS'+s.cLocEmi+(s.cnpj.length===11?'1':'2')+s.cnpj.padStart(14,'0')+s.serie+nDPS.padStart(15,'0');
@@ -208,13 +224,13 @@ function tomadorXml(t){
  tag('xLgr',t.endereco)+tag('nro',t.numero)+tag('xCpl',t.complemento)+tag('xBairro',t.bairro)+'</end>'+
  (trim(t.email)?'<email>'+xml(t.email)+'</email>':'')+'</toma>';
 }
-function buildXml(payload,s){
+function buildXml(payload,s,issuedAt=Date.now()){
  const nDPS=digits(payload.numeroRps),competencia=trim(payload.competencia);
  const valor=Number(payload.valor),aliquota=Number(payload.aliquotaPct);
  if(!nDPS||nDPS.length>15)fail('Número da DPS deve ser numérico, entre 1 e 15 dígitos.');
  if(!/^\d{4}-\d{2}-\d{2}$/.test(competencia))fail('Data da competência da DPS inválida.');
  if(competencia<'2026-11-01')fail('Competências até outubro/2026 devem permanecer no histórico GISS. Emissão nacional somente a partir de novembro/2026.',409);
- const now=localTime();
+ const now=localTime(issuedAt);
  if(competencia>now.slice(0,10))fail('Competência futura não permitida.');
  if(!Number.isFinite(valor)||valor<=0||!Number.isFinite(aliquota)||aliquota<0||aliquota>100)fail('Valor ou alíquota inválidos.');
  if(!trim(payload.discriminacao))fail('Descrição do serviço obrigatória.');
@@ -254,10 +270,10 @@ function signedDps(xmlText,id){
  if(!output.includes('Signature')||!output.includes(id))fail('Assinatura da DPS não foi gerada.');
  return output;
 }
-export function nationalPreview(payload){
+export function nationalPreview(payload,issuedAt=Date.now()){
  const s=settings(),missing=omissions(s);
  if(missing.length)fail('Configuração nacional incompleta.',400,missing);
- const {id,xmlText}=buildXml(payload,s);
+ const {id,xmlText}=buildXml(payload,s,issuedAt);
  return {provider:'Sefin Nacional',environment:s.environment,idDps:id,xml:signedDps(xmlText,id),transmitted:false};
 }
 function extractValue(xmlText,name){
@@ -277,7 +293,7 @@ export async function consultNationalDps(id){
  const numeric=match[1],canonical='DPS'+numeric;
  const res=await http('GET','/dps/'+encodeURIComponent(numeric));
  const codigo=res.data?.erro?.codigo||res.data?.erros?.[0]?.codigo||null;
- if(res.status===404&&codigo==='E2404')return {found:false,idDps:canonical,httpStatus:404,codigo};
+ if(res.status===404&&codigo==='E2404')return {found:false,idDps:canonical,httpStatus:404,codigo,dataHoraProcessamento:res.data?.dataHoraProcessamento||null};
  if(res.status<200||res.status>=300)fail('Falha ao consultar a DPS nacional (HTTP '+res.status+').',502,res.data);
  return {...res.data,found:true,idDps:canonical,httpStatus:res.status};
 }
@@ -306,9 +322,16 @@ export async function emitNational(payload){
   return {sucesso:false,precisaConferir:true,jaExistente:true,idDps:preview.idDps,
     chaveAcesso:prior.chaveAcesso||'',mensagem:'DPS já cadastrada no Portal Nacional. Consulte a nota antes de qualquer reenvio.'};
  }
+ // Ressinar a mesma DPS depois de consultar a hora oficial da SEFIN; não altera competência nem identidade.
+ let prepared;
+ try{
+  const clock=nationalIssueTime(prior);
+  prepared=nationalPreview(payload,clock.issuedAt);
+  if(prepared.idDps!==preview.idDps)fail('Identidade da DPS mudou após a consulta.',409);
+ }catch(e){fail('A DPS não foi transmitida. Não foi possível sincronizar a hora de emissão.',502,{idDps:preview.idDps,preflightOnly:true,causa:e.message});}
  let res;
  try{
-  res=await http('POST','/nfse',JSON.stringify({dpsXmlGZipB64:gzipSync(Buffer.from(preview.xml,'utf8')).toString('base64')}));
+  res=await http('POST','/nfse',JSON.stringify({dpsXmlGZipB64:gzipSync(Buffer.from(prepared.xml,'utf8')).toString('base64')}));
  }catch(e){
   // Em perda de conexão é impossível afirmar se a Sefin concluiu a emissão.
   fail('Envio sem confirmação conclusiva. Consulte a DPS antes de qualquer nova tentativa.',409,{idDps:preview.idDps,causa:e?.message});
