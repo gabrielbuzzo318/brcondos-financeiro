@@ -5,7 +5,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
-import { nationalHealth, testNationalConnection, nationalPreview, emitNational, consultNationalDps, consultNationalNfse } from './nfse-nacional.js';
+import { nationalHealth, testNationalConnection, testNationalHomologation, nationalPreview, emitNational, consultNationalDps, consultNationalNfse } from './nfse-nacional.js';
 import {
   buildGissPreview,
   cancelarNfseGiss,
@@ -203,6 +203,10 @@ app.listen(PORT, '0.0.0.0', async () => {
   console.log(`BRCONDOS online na porta ${PORT}`);
 
   // Diagnóstico somente leitura (GET) das APIs nacionais; NUNCA transmite DPS.
+  if (process.env.NFSE_NACIONAL_HOMOLOG_TEST === '1') {
+    testNationalHomologation().then(d=>console.log('NACIONAL HOMOLOGACAO DPS:', JSON.stringify(d)))
+      .catch(e=>console.error('NACIONAL HOMOLOGACAO DPS: erro', String(e?.message||e), JSON.stringify(e?.details||null)));
+  }
   if (process.env.NFSE_NACIONAL_STARTUP_TEST === '1') {
     testNationalConnection().then(d => {
       console.log('NACIONAL TESTE SEM EMISSAO:', JSON.stringify({

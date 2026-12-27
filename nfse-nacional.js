@@ -55,6 +55,7 @@ function omissions(s){
  if(!/^\d{14}$/.test(s.cnpj))missing.push('GISS_CNPJ');
  if(!s.im)missing.push('GISS_INSCRICAO_MUNICIPAL');
  if(!/^\d{6}$/.test(s.cTribNac))missing.push('NFSE_NACIONAL_CTRIBNAC');
+ if(!/^\d{3}$/.test(s.cTribMun))missing.push('NFSE_NACIONAL_CTRIBMUN');
  if(!/^\d{9}$/.test(s.cNBS))missing.push('NFSE_NACIONAL_NBS');
  if(!['1','2','3','4'].includes(s.opSimpNac))missing.push('NFSE_NACIONAL_OP_SIMP_NAC');
  if(s.opSimpNac==='3'&&!['1','2','3'].includes(s.regApTribSN))missing.push('NFSE_NACIONAL_REG_AP_TRIB_SN');
@@ -212,9 +213,14 @@ function buildXml(payload,s){
  const reg='<regTrib>'+tag('opSimpNac',s.opSimpNac)+(s.opSimpNac==='3'?tag('regApTribSN',s.regApTribSN):'')+tag('regEspTrib',s.regEspTrib)+'</regTrib>';
  const prest='<prest>'+tag('CNPJ',s.cnpj)+tag('IM',s.im)+reg+'</prest>';
  const serv='<serv><locPrest>'+tag('cLocPrestacao',s.cLocEmi)+'</locPrest><cServ>'+tag('cTribNac',s.cTribNac)+tag('cTribMun',s.cTribMun)+tag('xDescServ',payload.discriminacao)+tag('cNBS',s.cNBS)+'</cServ></serv>';
- const ibs=(s.cIndOp&&s.cst&&s.cClassTrib)?'<IBSCBS>'+tag('finNFSe',s.finNFSe)+tag('cIndOp',s.cIndOp)+tag('indDest',s.indDest)+
+ // Em 2026 a COMARC (ME/EPP, ISS no DAS) não precisa preencher IBSCBS.
+ const omitIbs2026=s.opSimpNac==='3'&&competencia<'2027-01-01'&&env('NFSE_NACIONAL_IBSCBS_ENABLED','0')!=='1';
+ const ibs=(!omitIbs2026&&s.cIndOp&&s.cst&&s.cClassTrib)?'<IBSCBS>'+tag('finNFSe',s.finNFSe)+tag('cIndOp',s.cIndOp)+tag('indDest',s.indDest)+
  '<valores><trib><gIBSCBS>'+tag('CST',s.cst)+tag('cClassTrib',s.cClassTrib)+'</gIBSCBS></trib></valores></IBSCBS>':'';
- const trib='<trib><tribMun>'+tag('tribISSQN',s.tribISSQN)+tag('tpRetISSQN',s.tpRetISSQN)+((s.tribISSQN==='1'&&aliquota>0&&!(s.opSimpNac==='3'&&s.regApTribSN==='1'))?tag('pAliq',aliquota.toFixed(2)):'')+'</tribMun><totTrib>'+tag('indTotTrib',s.indTotTrib)+'</totTrib></trib>';
+ const pct=[env('NFSE_NACIONAL_PTOT_FED'),env('NFSE_NACIONAL_PTOT_EST'),env('NFSE_NACIONAL_PTOT_MUN')];
+ const informed=pct.every(v=>v!==''&&Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=100);
+ const totTrib=informed?'<pTotTrib>'+tag('pTotTribFed',Number(pct[0]).toFixed(2))+tag('pTotTribEst',Number(pct[1]).toFixed(2))+tag('pTotTribMun',Number(pct[2]).toFixed(2))+'</pTotTrib>':tag('indTotTrib',s.indTotTrib);
+ const trib='<trib><tribMun>'+tag('tribISSQN',s.tribISSQN)+tag('tpRetISSQN',s.tpRetISSQN)+((s.tribISSQN==='1'&&aliquota>0&&!(s.opSimpNac==='3'&&s.regApTribSN==='1'))?tag('pAliq',aliquota.toFixed(2)):'')+'</tribMun><totTrib>'+totTrib+'</totTrib></trib>';
  const xmlText='<?xml version="1.0" encoding="UTF-8"?>'+
  '<DPS xmlns="'+docNamespace+'" versao="1.01"><infDPS Id="'+id+'">'+
  tag('tpAmb',s.environment==='producao'?'1':'2')+tag('dhEmi',now)+tag('verAplic','BRCONDOS-Financeiro-2.0')+
@@ -298,4 +304,33 @@ export async function emitNational(payload){
  return {sucesso:true,provider:'Sefin Nacional',idDps:preview.idDps,
   chaveAcesso:data.chaveAcesso||extractValue(signedXml,'Id').replace(/^NFS/,''),
   numero:extractValue(signedXml,'nNFSe'),xml:signedXml,response:{ambiente:h.environment}};
+}
+/** Teste técnico autorizado: consulta nota real somente por GET; POST EXCLUSIVO em produção restrita. */
+export async function testNationalHomologation(){
+ const key=digits(env('NFSE_NACIONAL_TEST_KEY'));
+ if(!/^\d{50}$/.test(key))fail('Chave de uma nota anterior não configurada para teste.');
+ const source=await http('GET','/nfse/'+key,null,{baseUrl:'https://sefin.nfse.gov.br/SefinNacional',timeoutMs:20000});
+ if(source.status!==200||!source.data?.nfseXmlGZipB64)fail('Não foi possível obter documento de teste anterior.',502);
+ const original=expandXml(source.data.nfseXmlGZipB64);
+ const doc=new DOMParser().parseFromString(original,'application/xml');
+ const dps=doc.getElementsByTagNameNS('*','infDPS')[0],toma=dps?.getElementsByTagNameNS('*','toma')[0];
+ if(!toma)fail('Tomador da nota anterior não localizado.');
+ const read=(node,name)=>node?.getElementsByTagNameNS('*',name)[0]?.textContent?.trim()||'';
+ const addr=toma.getElementsByTagNameNS('*','end')[0];
+ const payload={numeroRps:String(Date.now()),competencia:localTime().slice(0,10),valor:1,aliquotaPct:0,
+  discriminacao:'TESTE DE HOMOLOGAÇÃO SEM VALIDADE FISCAL - Honorários Administrativos',
+  tomador:{documento:read(toma,'CNPJ')||read(toma,'CPF'),nome:read(toma,'xNome'),endereco:read(addr,'xLgr'),
+   numero:read(addr,'nro'),complemento:read(addr,'xCpl'),bairro:read(addr,'xBairro'),cep:read(addr,'CEP'),
+   codigoMunicipio:read(addr,'cMun')}};
+ const s={...settings(),environment:'homologacao'};
+ const missing=omissions(s);if(missing.length)fail('Configuração incompleta para homologação.',400,missing);
+ const {id,xmlText}=buildXml(payload,s);
+ const signed=signedDps(xmlText,id);
+ if(!signed.includes('<tpAmb>2</tpAmb>'))fail('Proteção: teste deve ser em produção restrita.');
+ const baseUrl='https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional';
+ const result=await http('POST','/nfse',JSON.stringify({dpsXmlGZipB64:gzipSync(Buffer.from(signed,'utf8')).toString('base64')}),{baseUrl,timeoutMs:30000});
+ const data=result.data||{};
+ const errors=Array.isArray(data.erros)?data.erros.map(e=>({codigo:e.codigo,descricao:String(e.descricao||e.mensagem||'').slice(0,200),complemento:String(e.complemento||e.correcao||'').slice(0,250)})):[];
+ return {ambiente:'homologacao',httpStatus:result.status,sucesso:result.status>=200&&result.status<300&&!!data.chaveAcesso&&!!data.nfseXmlGZipB64,erros:errors,
+  mensagem:errors.length?'Rejeição em homologação':String(data.mensagem||data.message||'').slice(0,200),semValidadeFiscal:true};
 }
