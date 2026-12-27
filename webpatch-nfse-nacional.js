@@ -221,10 +221,25 @@
       saveData('nfse',nfse);renderAll();alert('NFS-e nacional localizada ✅\n'+row.nationalKey);
     }catch(e){alert('Não foi possível consultar NFS-e:\n'+e.message);}
   };
-  window.downloadNationalPdf=function(id){
+  window.openNationalDanfse=function(id){
     const row=rowById(id),key=keyOf(row?.nationalKey);
     if(!validKey(key))return alert('Chave nacional ainda indisponível. Consulte Nacional primeiro.');
     window.open('https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave='+encodeURIComponent(key),'_blank','noopener');
+  };
+  window.downloadNationalPdf=async function(id){
+    const row=rowById(id),key=keyOf(row?.nationalKey);
+    if(!validKey(key)||!row.nfseNumber)return alert('Chave/número nacional ainda indisponível. Consulte Nacional primeiro.');
+    try{
+      const url='/api/nfse/nacional/pdf/'+encodeURIComponent(key)+'?'+new URLSearchParams({numero:String(row.nfseNumber),rps:String(row.rpsNumber||'')});
+      const resp=await fetch(url,{cache:'no-store'});
+      if(!resp.ok){const d=await resp.json().catch(()=>({}));throw new Error(d.error||'HTTP '+resp.status);}
+      const blob=await resp.blob();
+      if(!blob.type.includes('pdf'))throw new Error('Resposta inválida.');
+      const file=URL.createObjectURL(blob),a=document.createElement('a');
+      const name=String(row.client||'NFS-e').replace(/[<>:"/\\|?*\r\n]/g,' ').trim();
+      a.href=file;a.download=name+' - NF '+row.nfseNumber+' - R$ '+Number(row.value||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})+' - Espelho.pdf';
+      document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(file),2000);
+    }catch(e){alert('Não foi possível baixar o espelho da NFS-e. Use DANFSe Portal Nacional para consultar o documento.\n'+e.message);}
   };
   window.downloadNationalXml=function(id){
     const row=rowById(id);if(!row?.nationalXml)return alert('XML oficial indisponível. Consulte a nota.');
@@ -272,8 +287,10 @@
           b.onclick=()=>window.consultarNfseNacional(row);actions.appendChild(b);
         }
         if(row.nationalKey&&!actions.querySelector('.national-pdf')){
-          const b=document.createElement('button');b.className='btn small primary national-pdf';b.textContent='PDF Portal Nacional';
+          const b=document.createElement('button');b.className='btn small primary national-pdf';b.textContent='PDF (espelho)';b.title='PDF gerado com o XML autorizado da NFS-e';
           b.onclick=()=>window.downloadNationalPdf(row);actions.appendChild(b);
+          const portal=document.createElement('button');portal.className='btn small national-portal';portal.textContent='DANFSe Portal Nacional';portal.title='Consultar e baixar DANFSe no Portal Nacional';
+          portal.onclick=()=>window.openNationalDanfse(row);actions.appendChild(portal);
         }
         if(row.nationalXml&&!actions.querySelector('.national-xml')){
           const b=document.createElement('button');b.className='btn small primary national-xml';b.textContent='XML oficial';

@@ -180,6 +180,11 @@ export async function testNationalConnection(){
   try{
    const check=await consultNationalNfse(testKey);
    pdfProbe={xmlConfirmado:!!check.xml,keyValida:check.chaveAcesso===testKey};
+   try{
+    const {gerarEspelhoNfseNacional}=await import('./nfse-nacional-pdf.js');
+    const pdf=await gerarEspelhoNfseNacional({xml:check.xml,expectedKey:testKey,expectedNumber:check.numero});
+    pdfProbe.espelho={valid:pdf.buffer.subarray(0,5).toString()==='%PDF-',bytes:pdf.buffer.length,pages:(pdf.buffer.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length,numeroConfere:pdf.numero===check.numero};
+   }catch(e){pdfProbe.espelho={valid:false,error:String(e.message)};}
    for(const [label,url] of [['portal','https://www.nfse.gov.br/EmissorNacional/Notas/Download/DANFSe/'+testKey],['consulta','https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave='+testKey]]){
     try{
      const res=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Accept:'application/pdf,text/html,*/*'}});

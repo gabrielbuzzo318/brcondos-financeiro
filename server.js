@@ -103,6 +103,15 @@ app.post('/api/nfse/nacional/preview', route(req => nationalPreview(req.body || 
 app.post('/api/nfse/nacional/emitir', requireWriteAccess, route(req => emitNational(req.body || {})));
 app.get('/api/nfse/nacional/dps/:id', route(req => consultNationalDps(req.params.id)));
 app.get('/api/nfse/nacional/nfse/:chave', route(req => consultNationalNfse(req.params.chave)));
+app.get('/api/nfse/nacional/pdf/:chave',async(req,res)=>{
+ try{
+  const source=await consultNationalNfse(req.params.chave);
+  const {gerarEspelhoNfseNacional}=await import('./nfse-nacional-pdf.js');
+  const result=await gerarEspelhoNfseNacional({xml:source.xml,expectedKey:source.chaveAcesso,expectedNumber:String(req.query.numero||''),expectedRps:String(req.query.rps||'')});
+  res.set({'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="NFSE-'+String(result.numero).replace(/[^0-9]/g,'')+'-espelho.pdf"','Cache-Control':'private, no-store','Content-Length':String(result.buffer.length)});
+  return res.send(result.buffer);
+ }catch(e){return res.status(Number(e.status||500)).json({error:e.message||'Não foi possível gerar PDF da NFS-e.'});}
+});
 
 app.get('/api/nfse/health', route(() => getGissConfigStatus()));
 app.get('/api/nfse/wsdl-test', route(() => testGissWsdl()));
