@@ -31,6 +31,7 @@ function settings(){
   cLocEmi:digits(env('GISS_CODIGO_MUNICIPIO')),
   cnpj:digits(env('GISS_CNPJ')),
   im:env('GISS_INSCRICAO_MUNICIPAL'),
+  informarIm:env('NFSE_NACIONAL_INFORMAR_IM','0')==='1',
   cTribNac:digits(env('NFSE_NACIONAL_CTRIBNAC')),
   cTribMun:digits(env('NFSE_NACIONAL_CTRIBMUN')),
   cNBS:digits(env('NFSE_NACIONAL_NBS')||env('GISS_CODIGO_NBS')),
@@ -53,7 +54,7 @@ function omissions(s){
  if(!/^\d{5}$/.test(s.serie)||Number(s.serie)<1||Number(s.serie)>49999)missing.push('NFSE_NACIONAL_SERIE (00001 a 49999)');
  if(!/^\d{7}$/.test(s.cLocEmi))missing.push('GISS_CODIGO_MUNICIPIO');
  if(!/^\d{14}$/.test(s.cnpj))missing.push('GISS_CNPJ');
- if(!s.im)missing.push('GISS_INSCRICAO_MUNICIPAL');
+ if(s.informarIm&&!s.im)missing.push('GISS_INSCRICAO_MUNICIPAL');
  if(!/^\d{6}$/.test(s.cTribNac))missing.push('NFSE_NACIONAL_CTRIBNAC');
  if(!/^\d{3}$/.test(s.cTribMun))missing.push('NFSE_NACIONAL_CTRIBMUN');
  if(!/^\d{9}$/.test(s.cNBS))missing.push('NFSE_NACIONAL_NBS');
@@ -211,7 +212,7 @@ function buildXml(payload,s){
  if(!trim(payload.discriminacao))fail('Descrição do serviço obrigatória.');
  const id=dpsIdentity(s,nDPS);
  const reg='<regTrib>'+tag('opSimpNac',s.opSimpNac)+(s.opSimpNac==='3'?tag('regApTribSN',s.regApTribSN):'')+tag('regEspTrib',s.regEspTrib)+'</regTrib>';
- const prest='<prest>'+tag('CNPJ',s.cnpj)+tag('IM',s.im)+reg+'</prest>';
+ const prest='<prest>'+tag('CNPJ',s.cnpj)+(s.informarIm?tag('IM',s.im):'')+reg+'</prest>';
  const serv='<serv><locPrest>'+tag('cLocPrestacao',s.cLocEmi)+'</locPrest><cServ>'+tag('cTribNac',s.cTribNac)+tag('cTribMun',s.cTribMun)+tag('cNBS',s.cNBS)+tag('xDescServ',payload.discriminacao)+'</cServ></serv>';
  // Em 2026 a COMARC (ME/EPP, ISS no DAS) não precisa preencher IBSCBS.
  const omitIbs2026=s.opSimpNac==='3'&&competencia<'2027-01-01'&&env('NFSE_NACIONAL_IBSCBS_ENABLED','0')!=='1';
@@ -330,7 +331,8 @@ export async function testNationalHomologation(){
   tomador:{documento:read(toma,'CNPJ')||read(toma,'CPF'),nome:read(toma,'xNome'),endereco:read(addr,'xLgr'),
    numero:read(addr,'nro'),complemento:read(addr,'xCpl'),bairro:read(addr,'xBairro'),cep:read(addr,'CEP'),
    codigoMunicipio:read(addr,'cMun')}};
- const s={...settings(),environment:'homologacao'};
+ const prestAnterior=dps?.getElementsByTagNameNS('*','prest')[0];
+ const s={...settings(),environment:'homologacao',informarIm:false};
  const missing=omissions(s);if(missing.length)fail('Configuração incompleta para homologação.',400,missing);
  const {id,xmlText}=buildXml(payload,s);
  const signed=signedDps(xmlText,id);
@@ -345,5 +347,5 @@ export async function testNationalHomologation(){
   return {codigo:errorText(normalized.codigo||normalized.code),descricao:errorText(normalized.descricao||normalized.mensagem||normalized.message||normalized.description),complemento:errorText(normalized.complemento||normalized.correcao||normalized.detail||normalized.details),campos:Object.keys(normalized)};
  }):[];
  return {ambiente:'homologacao',httpStatus:result.status,sucesso:result.status>=200&&result.status<300&&!!data.chaveAcesso&&!!data.nfseXmlGZipB64,erros:errors,
-  mensagem:errors.length?'Rejeição em homologação':String(data.mensagem||data.message||'').slice(0,200),semValidadeFiscal:true};
+  mensagem:errors.length?'Rejeição em homologação':String(data.mensagem||data.message||'').slice(0,200),semValidadeFiscal:true,notaAnteriorInformavaIM:!!read(prestAnterior,'IM')};
 }
