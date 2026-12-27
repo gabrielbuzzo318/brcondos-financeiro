@@ -239,7 +239,8 @@ function signedDps(xmlText,id){
  });
  const xpath='//*[@Id="'+id+'"]';
  s.addReference({xpath,transforms:[cryptoAlgo.enveloped,cryptoAlgo.canonical],digestAlgorithm:cryptoAlgo.digest});
- s.computeSignature(xmlText,{prefix:'ds',location:{reference:xpath,action:'after'}});
+ // A SEFIN rejeita prefixos de namespace (E1228); assinatura envelopada com xmlns padrão.
+ s.computeSignature(xmlText,{location:{reference:xpath,action:'after'}});
  const output=s.getSignedXml();
  if(!output.includes('Signature')||!output.includes(id))fail('Assinatura da DPS não foi gerada.');
  return output;
